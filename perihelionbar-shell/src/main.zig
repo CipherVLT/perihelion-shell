@@ -22,6 +22,9 @@ const respawn = @import("respawn");
 const cli_version = @import("cli_version");
 const widgets_mod = @import("widgets");
 const glass = @import("glass.zig");
+const shm_pool = @import("shm_pool");
+const desk_damage = @import("desk_damage");
+const DeskShm = shm_pool.WlBackend(wl);
 const overview_mod = @import("overview");
 const glance = @import("glance.zig");
 const glance_view = @import("glance_view.zig");
@@ -788,6 +791,16 @@ const Desktop = struct {
     width: u32 = 0,
     height: u32 = 0,
     configured: bool = false,
+    /// Reused full-output buffers (2 slots; a second is made only while the
+    /// compositor still holds the first), created on the first paint once
+    /// the Desktop sits at its final address in host.desktops.
+    shm_backend: DeskShm = undefined,
+    pool: ?shm_pool.Pool(DeskShm) = null,
+    /// Area still to repaint on this output (surface coordinates, cut to it
+    /// when presented). Whole until the first paint.
+    pending: shm_pool.Region = shm_pool.Region.whole,
+    /// Every buffer was busy at the last paint: draw again on release.
+    draw_pending: bool = false,
 };
 
 const Host = struct {
@@ -818,6 +831,9 @@ const Host = struct {
     backdrop: glass.Backdrop = .{},
     backdrop_checked: bool = false,
     tile_origin: [MAX_WIDGETS][2]i32 = @as([MAX_WIDGETS][2]i32, @splat(.{ std.math.minInt(i32), 0 })),
+    /// Where each card was last composited (desk_damage.collect): a card
+    /// that re-renders or moves damages its old and new place, nothing else.
+    last_blit: [MAX_WIDGETS]desk_damage.Rect = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 }),
     /// Per-widget zoomed fonts (corner resize scales content, not just the
     /// card): slot i holds a face at the integer pixel size matching the
     /// widget's current zoom, or null when it renders at base size / the
@@ -1326,32 +1342,10 @@ fn refreshBackdrop(host: *Host, d: *const Desktop) void {
     }
 }
 
-fn paintDesktop(host: *Host, d: *Desktop) !void {
-    const stride = d.width * 4; // ARGB8888
-    const size: usize = @as(usize, stride) * d.height;
-    if (size == 0) return;
-
-    const fd = try posix.memfd_create("perihelionbar-shell-buffer", 0);
-    defer _ = posix.system.close(fd);
-    switch (posix.errno(posix.system.ftruncate(fd, @intCast(size)))) {
-        .SUCCESS => {},
-        else => return error.FTruncateFailed,
-    }
-    const data = try posix.mmap(
-        null,
-        size,
-        .{ .READ = true, .WRITE = true },
-        .{ .TYPE = .SHARED },
-        fd,
-        0,
-    );
-    defer posix.munmap(data);
-
-    const pixels: [*]u32 = @ptrCast(@alignCast(data.ptr));
-    // No explicit clear: a freshly ftruncate'd memfd reads as zeros, and
-    // every widget pixel below is blitted from its tile — the untouched
-    // background stays fully transparent.
-
+/// Re-renders the cards whose tiles are stale (glass sampled for `d`'s
+/// size, as before) and adds what changed to every desktop's pending area.
+/// Runs once per repaint, however many outputs there are.
+fn renderTiles(host: *Host, d: *Desktop) void {
     // 0) Content-driven icons: the grid's tile grows/shrinks with the
     //    scanned shortcut count before its dirty-bit tile renders.
     applyIconsSize(host);
@@ -1420,48 +1414,117 @@ fn paintDesktop(host: *Host, d: *Desktop) !void {
             drawResizeGrip(tc, tr);
         }
     }
-    host.tile_dirty = 0;
-
-    // 2) Composite every tile onto the fresh surface (positions come from
-    //    the current rects, so drags just move the blits).
+    // What changed: re-rendered or moved cards, old and new place.
+    var cur: [MAX_WIDGETS]desk_damage.Rect = undefined;
     for (0..host.widget_count) |i| {
-        const tile = host.tiles[i] orelse continue;
-        blitTile(pixels, d, host.widget_rects[i], tile);
+        const r = host.widget_rects[i];
+        cur[i] = .{ .x = r.x, .y = r.y, .w = @intCast(r.w), .h = @intCast(r.h) };
     }
-
-    const pool = try host.shm.createPool(fd, @intCast(size));
-    defer pool.destroy();
-    const buffer = try pool.createBuffer(
-        0,
-        @intCast(d.width),
-        @intCast(d.height),
-        @intCast(stride),
-        .argb8888,
-    );
-    defer buffer.destroy();
-
-    d.surface.attach(buffer, 0, 0);
-    d.surface.damageBuffer(0, 0, @intCast(d.width), @intCast(d.height));
-    d.surface.commit();
+    const changed = desk_damage.collect(&host.last_blit, cur[0..host.widget_count], host.tile_dirty);
+    host.tile_dirty = 0;
+    for (host.desktops[0..host.desktop_count]) |*dd| dd.pending.addRegion(&changed);
 }
 
-/// Row-wise copy of a widget's tile onto the surface, clipped to it (a
-/// widget may sit partially off-edge if an output shrinks under it).
-fn blitTile(pixels: [*]u32, d: *Desktop, r: widgets_mod.Rect, tile: []const u32) void {
+/// Hands one output its pending area through its reused buffers: only that
+/// area (plus what this buffer missed while the other was on screen) is
+/// cleared and re-composited from the tiles, and only it is damaged. An
+/// output the change doesn't reach paints and commits nothing.
+fn presentDesktop(host: *Host, d: *Desktop) !void {
+    if (!d.configured or d.width == 0 or d.height == 0) return;
+    const damage = desk_damage.clip(d.pending, d.width, d.height);
+    if (damage.isEmpty()) {
+        d.pending = shm_pool.Region.empty;
+        return;
+    }
+    if (d.pool == null) {
+        d.shm_backend = .{ .shm = host.shm };
+        d.pool = .init(&d.shm_backend, 2);
+        d.pool.?.setReleaseHook(d, desktopBufferReleased);
+    }
+    const pool = &d.pool.?;
+    const slot = (try pool.acquire(d.width, d.height)) orelse {
+        d.draw_pending = true; // keep `pending`; drawn on release
+        return;
+    };
+    var paint = damage;
+    paint.addRegion(&desk_damage.clip(slot.stale, d.width, d.height));
+    const pixels = slot.pixels.ptr;
+    const full = desk_damage.Rect{ .x = 0, .y = 0, .w = @intCast(d.width), .h = @intCast(d.height) };
+    const one = [_]desk_damage.Rect{full};
+    const areas: []const desk_damage.Rect = if (paint.full) &one else paint.items();
+    for (areas) |area| {
+        // Clear to transparent, then every card that overlaps, clipped.
+        var y: i32 = area.y;
+        while (y < area.y + area.h) : (y += 1) {
+            const off: usize = @as(usize, @intCast(y)) * d.width + @as(usize, @intCast(area.x));
+            @memset(pixels[off .. off + @as(usize, @intCast(area.w))], 0);
+        }
+        for (0..host.widget_count) |i| {
+            const tile = host.tiles[i] orelse continue;
+            blitTileClipped(pixels, d, host.widget_rects[i], tile, area);
+        }
+    }
+
+    d.surface.attach(DeskShm.wlBuffer(slot), 0, 0);
+    if (damage.full) {
+        d.surface.damageBuffer(0, 0, @intCast(d.width), @intCast(d.height));
+    } else for (damage.items()) |r| d.surface.damageBuffer(r.x, r.y, r.w, r.h);
+    d.surface.commit();
+    pool.present(slot, &damage);
+    d.pending = shm_pool.Region.empty;
+    d.draw_pending = false;
+}
+
+/// The compositor gave a buffer back: a frame that found both busy is
+/// drawn now (via the main loop's repaint).
+fn desktopBufferReleased(p: *anyopaque) void {
+    const d: *Desktop = @ptrCast(@alignCast(p));
+    if (d.draw_pending) d.host.needs_repaint = true;
+}
+
+/// Renders stale tiles once, then presents every output that the change
+/// reaches.
+fn paintAllDesktops(host: *Host) void {
+    // Tiles sample the glass for a mapped output's size; none mapped yet:
+    // keep everything stale for the first configure.
+    const first = for (host.desktops[0..host.desktop_count]) |*d| {
+        if (d.configured and d.width > 0 and d.height > 0) break d;
+    } else return;
+    renderTiles(host, first);
+    for (host.desktops[0..host.desktop_count]) |*d| {
+        presentDesktop(host, d) catch |err| logging.err("draw failed: {}", .{err});
+    }
+}
+
+/// A configure (first map, resize): this output repaints whole; anything
+/// that changed meanwhile reaches the others on the next loop pass.
+fn paintDesktop(host: *Host, d: *Desktop) !void {
+    if (d.width == 0 or d.height == 0) return;
+    d.pending = shm_pool.Region.whole;
+    renderTiles(host, d);
+    try presentDesktop(host, d);
+    for (host.desktops[0..host.desktop_count]) |*o| {
+        if (o != d and !o.pending.isEmpty()) host.needs_repaint = true;
+    }
+}
+
+/// Row-wise copy of the part of a widget's tile inside `clip` (surface
+/// coordinates) onto the surface, also clipped to the surface (a widget may
+/// sit partially off-edge if an output shrinks under it).
+fn blitTileClipped(pixels: [*]u32, d: *Desktop, r: widgets_mod.Rect, tile: []const u32, clip: desk_damage.Rect) void {
     const tw: i32 = @intCast(r.w);
     const th: i32 = @intCast(r.h);
-    const sx0 = @max(0, -r.x);
-    const sy0 = @max(0, -r.y);
-    const sx1 = @min(tw, @as(i32, @intCast(d.width)) - r.x);
-    const sy1 = @min(th, @as(i32, @intCast(d.height)) - r.y);
-    if (sx1 <= sx0 or sy1 <= sy0) return;
-    const dst_x: usize = @intCast(@max(r.x, 0) + sx0);
-    const row_len: usize = @intCast(sx1 - sx0);
-    var sy: i32 = sy0;
-    while (sy < sy1) : (sy += 1) {
-        const dst_y: usize = @intCast(@max(r.y, 0) + sy);
-        const src_off: usize = @as(usize, @intCast(sy * tw)) + @as(usize, @intCast(sx0));
-        const dst_off = dst_y * d.width + dst_x;
+    // Surface span of the card, cut to the surface and to `clip`.
+    const x0 = @max(@max(r.x, 0), clip.x);
+    const y0 = @max(@max(r.y, 0), clip.y);
+    const x1 = @min(@min(r.x + tw, @as(i32, @intCast(d.width))), clip.x + clip.w);
+    const y1 = @min(@min(r.y + th, @as(i32, @intCast(d.height))), clip.y + clip.h);
+    if (x1 <= x0 or y1 <= y0) return;
+    const row_len: usize = @intCast(x1 - x0);
+    var y: i32 = y0;
+    while (y < y1) : (y += 1) {
+        const src_off: usize = @as(usize, @intCast((y - r.y) * tw + (x0 - r.x)));
+        const dst_off: usize = @as(usize, @intCast(y)) * d.width + @as(usize, @intCast(x0));
         @memcpy(pixels[dst_off .. dst_off + row_len], tile[src_off .. src_off + row_len]);
     }
 }
@@ -2922,11 +2985,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         if (host.needs_repaint) {
             host.needs_repaint = false;
-            for (0..host.desktop_count) |i| {
-                paintDesktop(&host, &host.desktops[i]) catch |err| {
-                    logging.err("draw failed: {}", .{err});
-                };
-            }
+            paintAllDesktops(&host);
         }
     }
 }

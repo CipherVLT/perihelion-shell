@@ -178,6 +178,9 @@ jobs:
       - name: Unit-test the desktop cards (notes editing and pages, layout)
         working-directory: perihelionbar-shell
         run: /opt/zig/zig build test-widgets
+      - name: Unit-test desktop damage (only changed cards repaint; outputs it doesn't reach aren't painted)
+        working-directory: perihelionbar-shell
+        run: /opt/zig/zig build test-desk-damage
       - name: Unit-test Glance (commands, panel layout, hit-testing, open/close)
         working-directory: perihelionbar-shell
         run: /opt/zig/zig build test-glance

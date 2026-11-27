@@ -172,6 +172,15 @@ pub fn build(b: *Build) !void {
         .optimize = optimize,
     });
 
+    // What a desktop repaint touches (src/desk_damage.zig): the changed
+    // cards, cut to each output. Pure, so its tests need no display.
+    const desk_damage_mod = b.createModule(.{
+        .root_source_file = b.path("src/desk_damage.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    desk_damage_mod.addImport("shm_pool", shm_pool_mod);
+
     const overview_mod = b.createModule(.{
         .root_source_file = b.path("src/overview.zig"),
         .target = target,
@@ -235,6 +244,7 @@ pub fn build(b: *Build) !void {
     exe_mod.addImport("netrate", netrate_mod); // shell.json network_* keys (main.zig)
     exe_mod.addImport("overview", overview_mod);
     exe_mod.addImport("shm_pool", shm_pool_mod);
+    exe_mod.addImport("desk_damage", desk_damage_mod);
     overview_mod.addImport("shm_pool", shm_pool_mod);
     exe_mod.addImport("art", art_mod); // Glance's large cover (glance_media_view.zig)
     exe_mod.addImport("volume", volume_mod); // Glance's Media tab (glance_media.zig)
@@ -407,7 +417,13 @@ pub fn build(b: *Build) !void {
 
     // `zig build test`: every unit test in this package, so both packages
     // answer the same command.
+    const desk_damage_tests = b.addTest(.{ .root_module = desk_damage_mod, .use_llvm = true, .use_lld = true });
+    const desk_damage_test_step = b.step("test-desk-damage", "Run src/desk_damage.zig unit tests");
+    const desk_damage_test_run = b.addRunArtifact(desk_damage_tests);
+    desk_damage_test_step.dependOn(&desk_damage_test_run.step);
+
     const test_step = b.step("test", "Run all perihelionbar-shell unit tests");
+    test_step.dependOn(&desk_damage_test_run.step);
     test_step.dependOn(&lock_test_run.step);
     test_step.dependOn(&widgets_test_run.step);
     test_step.dependOn(&glance_test_run.step);
