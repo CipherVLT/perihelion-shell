@@ -524,8 +524,14 @@ pub const Canvas = struct {
         }
     }
 
-    fn insideRounded(x: i64, y: i64, l: i64, t: i64, w: i64, h: i64, r: i64) bool {
+    fn insideRounded(x: i64, y: i64, l: i64, t: i64, w: i64, h: i64, r_in: i64) bool {
         if (x < l or y < t or x >= l + w or y >= t + h) return false;
+        // The corner centres below need 2r < w and 2r < h. card() asks for
+        // r = min(w, h) / 2, which breaks that for any even side (and its
+        // inner rect, w - 2 with r - 1, the same way): std.math.clamp then
+        // asserted (a ReleaseSafe panic painting a small Notes button on a
+        // 1280x720 output; undefined behaviour in ReleaseFast).
+        const r = @min(r_in, @divTrunc(@min(w, h) - 1, 2));
         if (r <= 0) return true;
         if (x >= l + r and x < l + w - r) return true;
         if (y >= t + r and y < t + h - r) return true;
@@ -4274,6 +4280,26 @@ test "weather card: cloudy skies draw no drift and need no animation ticks" {
     try t.expectEqual(WeatherFx.none, fxForKind(.partly_cloudy));
     try t.expectEqual(WeatherFx.none, fxForKind(.overcast));
     try t.expectEqual(WeatherFx.rain, fxForKind(.rain));
+}
+
+test "card: any small or even size paints without tripping the corner maths" {
+    const t = std.testing;
+    var buf: [32 * 32]u32 = undefined;
+    var theme: Theme = .{};
+    var dummy_font: font_mod.Font = undefined;
+    const c = Canvas{ .pixels = &buf, .width = 32, .height = 32, .font = &dummy_font, .theme = &theme };
+    var w: u32 = 1;
+    while (w <= 12) : (w += 1) {
+        var h: u32 = 1;
+        while (h <= 12) : (h += 1) {
+            @memset(&buf, 0);
+            c.card(.{ .x = 2, .y = 2, .w = w, .h = h }, 0xFFFFFFFF, 0xFF000000);
+        }
+    }
+    // A 4x4 card is painted (r = 2 used to assert): its centre is filled.
+    @memset(&buf, 0);
+    c.card(.{ .x = 0, .y = 0, .w = 4, .h = 4 }, 0xFFFFFFFF, 0xFF000000);
+    try t.expect(buf[1 * 32 + 1] != 0);
 }
 
 test "glyphAdvance: letters keep their advance, icons cover their ink" {
