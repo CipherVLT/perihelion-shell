@@ -2212,10 +2212,12 @@ pub const UserWidget = struct {
     ///
     /// The first image decode in the process starts gdk-pixbuf's glycin
     /// loader (a gly-hdl-loader thread, its pipes and a socket, released
-    /// when idle). Its threads leave glibc per-thread arenas behind: on the
-    /// real session the first Glance open grows the shell's anon mmaps by
-    /// ~5.8 MB (7 new arenas, heap flat) and the next opens by ~0.2 MB.
-    /// One-time setup reused afterwards, not a leak (phfirst.sh, 2026-11-29).
+    /// when idle). On the real session the first Glance open grows the
+    /// shell's anon mmaps by ~5.8 MB (heap flat) and the next opens by
+    /// ~0.2 MB. That is the loader's own one-time data, not arena overhead:
+    /// with MALLOC_ARENA_MAX=2 no new arenas appear yet anon still grows
+    /// ~5.7 MB, and malloc_trim(0) after close returns only 0.3-0.4 MB.
+    /// Reused afterwards, not a leak (phfirst.sh, 2026-11-29).
     fn loadLogo(self: *UserWidget) void {
         self.logo = .letter;
         const name = self.svc.logo.slice();

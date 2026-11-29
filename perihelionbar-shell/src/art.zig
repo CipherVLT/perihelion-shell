@@ -29,7 +29,7 @@ pub fn decodeCover(path: [:0]const u8, out: *[COVER_BYTES]u8) ?struct { w: u8, h
 /// (aspect kept) and writes straight-alpha RGBA rows into `out`, which
 /// must hold max_px * max_px * 4 bytes. Glance's large cover uses it.
 /// The decode goes through gdk-pixbuf/glycin; the first one in the process
-/// pays a one-time loader and allocator setup (see UserWidget.loadLogo).
+/// pays the loader's one-time setup (see UserWidget.loadLogo).
 pub fn decodeInto(path: [:0]const u8, max_px: u16, out: []u8) ?struct { w: u16, h: u16 } {
     if (out.len < @as(usize, max_px) * max_px * 4) return null;
     const pb = c.perihelionbar_pixbuf_load(path.ptr, max_px) orelse return null;
