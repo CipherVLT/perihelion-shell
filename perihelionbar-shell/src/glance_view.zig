@@ -674,7 +674,7 @@ pub const Glance = struct {
             const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
             const cp = std.unicode.utf8Decode(text[i..@min(i + len, text.len)]) catch '?';
             i += len;
-            total += (self.font.glyph(cp) catch continue).advance_x;
+            total += widgets.glyphAdvance(self.font.glyph(cp) catch continue, cp);
         }
         return total;
     }

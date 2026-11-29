@@ -441,6 +441,20 @@ fn fastfetchCardSize(font: *const font_mod.Font) [2]u32 {
 /// font/theme. All coordinates are surface-absolute (the host paints every
 /// widget into the same buffer), and the host has already drawn the card
 /// background behind each widget's rect before calling paint.
+/// The pen advance the shell lays text out with: the font's advance, except
+/// that an icon (Private Use Area, where Nerd Font glyphs live) never
+/// advances less than the width it inks. JetBrainsMono Nerd Font (the
+/// non-Mono face the desktop ships) draws its weather icons wider than their
+/// one-cell advance, so whatever came next was drawn on top of them: the
+/// forecast's "74%" over Thursday's icon, the rain chance and sunset lines.
+/// Letters keep their real advance, so monospace text stays aligned.
+pub fn glyphAdvance(g: anytype, cp: u32) i64 {
+    const adv: i64 = g.advance_x;
+    const pua = (cp >= 0xE000 and cp <= 0xF8FF) or cp >= 0xF0000;
+    if (!pua or g.width == 0) return adv;
+    return @max(adv, @as(i64, g.bitmap_left) + @as(i64, @intCast(g.width)));
+}
+
 pub const Canvas = struct {
     pixels: [*]u32,
     width: u32,
@@ -548,12 +562,12 @@ pub const Canvas = struct {
         }
     }
 
-    /// Sum of each codepoint's advance width in `text`.
+    /// Sum of each codepoint's pen advance (glyphAdvance) in `text`.
     pub fn textWidth(self: Canvas, text: []const u8) i64 {
         var total: i64 = 0;
         var i: usize = 0;
         while (nextUtf8Codepoint(text, &i)) |cp| {
-            total += (self.font.glyph(cp) catch continue).advance_x;
+            total += glyphAdvance(self.font.glyph(cp) catch continue, cp);
         }
         return total;
     }
@@ -584,7 +598,7 @@ pub const Canvas = struct {
                     self.pixels[pyu * self.width + pxu] = blendOver(self.pixels[pyu * self.width + pxu], src);
                 }
             }
-            pen += g.advance_x;
+            pen += glyphAdvance(g, cp);
         }
         return pen - x;
     }
@@ -617,7 +631,7 @@ pub const Canvas = struct {
                     self.pixels[pyu * self.width + pxu] = blendOver(self.pixels[pyu * self.width + pxu], src);
                 }
             }
-            pen += g.advance_x;
+            pen += glyphAdvance(g, cp);
         }
         return pen - x;
     }
@@ -885,7 +899,13 @@ fn drawBigIcon(c: Canvas, x0: i64, y0: i64, big: *const font_mod.BigGlyph, color
             c.pixels[pyu * c.width + pxu] = Canvas.blendOver(c.pixels[pyu * c.width + pxu], src);
         }
     }
-    return big.advance_x;
+    // The inked width, not the advance: a scaled Nerd Font icon overhangs
+    // its advance, and the weather card's "51°" used to start inside it.
+    return bigInkWidth(big);
+}
+
+fn bigInkWidth(big: *const font_mod.BigGlyph) i64 {
+    return @max(@as(i64, big.advance_x), @as(i64, big.bitmap_left) + @as(i64, @intCast(big.width)));
 }
 
 /// A weather glyph as large as fits a `box_w` x `box_h` box (from
@@ -1521,7 +1541,7 @@ pub fn drawScaledText(c: Canvas, x: i64, baseline: i64, text: []const u8, scale:
         const g = c.font.glyphScaled(cp, scale) catch continue;
         defer c.font.gpa.free(g.pixels);
         _ = drawBigIcon(c, pen, baseline - g.bitmap_top, &g, color);
-        pen += g.advance_x;
+        pen += glyphAdvance(&g, cp);
     }
     return pen - x;
 }
@@ -1786,6 +1806,8 @@ pub const WeatherWidget = struct {
                 if (day.precip_prob >= 10) {
                     var pb: [8]u8 = undefined;
                     const p = std.fmt.bufPrint(&pb, "{d}%", .{day.precip_prob}) catch "";
+                    // textWidth covers the icon's ink (glyphAdvance); with
+                    // the bare advance "74%" sat on top of it.
                     const iw = c.textWidth(ib[0..il]);
                     const x0 = cx - @divTrunc(iw + gap + c.textWidth(p), 2);
                     _ = c.drawText(x0, s2, ib[0..il], dtint);
@@ -2329,8 +2351,8 @@ fn drawHeading(c: Canvas, x: i64, baseline: i64, text: []const u8, px: u32, max_
         const g = c.font.glyphAtPx(cp, px) catch continue;
         c.font.gpa.free(g.pixels);
         cps[n] = cp;
-        widths[n] = g.advance_x;
-        total += g.advance_x;
+        widths[n] = glyphAdvance(&g, cp);
+        total += widths[n];
         n += 1;
     }
     var shown = n;
@@ -2364,7 +2386,7 @@ fn drawHeading(c: Canvas, x: i64, baseline: i64, text: []const u8, px: u32, max_
                 }
             }
         }
-        pen += g.advance_x;
+        pen += glyphAdvance(&g, cp);
     }
 }
 
@@ -2447,7 +2469,7 @@ pub fn fitText(c: Canvas, text: []const u8, max_w: i64, dst: []u8) []const u8 {
     var w: i64 = 0;
     var j: usize = 0;
     while (nextUtf8Codepoint(text, &j)) |cp| {
-        const adv = (c.font.glyph(cp) catch continue).advance_x;
+        const adv = glyphAdvance(c.font.glyph(cp) catch continue, cp);
         if (w + adv + ell_w > max_w) break;
         w += adv;
         end = j;
@@ -4246,6 +4268,61 @@ test "notes: visible lines follow card height" {
     notes_layout.tabs = true;
     try t.expectEqual(@as(usize, 6), noteVisLines(2 * CARD_PAD + noteHeaderH(20) + 6 * 20, 20));
     try t.expectEqual(@as(usize, 4), noteVisLines(2 * CARD_PAD + 6 * 20, 20));
+}
+
+/// Rightmost column with any ink in `px` (w x h), or -1.
+fn testInkRight(px: []const u32, w: usize) i64 {
+    var right: i64 = -1;
+    for (px, 0..) |p, idx| {
+        if (p != 0) right = @max(right, @as(i64, @intCast(idx % w)));
+    }
+    return right;
+}
+
+test "glyphAdvance: letters keep their advance, icons cover their ink" {
+    const t = std.testing;
+    const G = struct { advance_x: i32, bitmap_left: i32, width: u32 };
+    try t.expectEqual(@as(i64, 8), glyphAdvance(G{ .advance_x = 8, .bitmap_left = 0, .width = 12 }, 'W'));
+    try t.expectEqual(@as(i64, 13), glyphAdvance(G{ .advance_x = 8, .bitmap_left = 1, .width = 12 }, 0xE302));
+    try t.expectEqual(@as(i64, 8), glyphAdvance(G{ .advance_x = 8, .bitmap_left = 1, .width = 5 }, 0xE302));
+    try t.expectEqual(@as(i64, 8), glyphAdvance(G{ .advance_x = 8, .bitmap_left = 0, .width = 0 }, 0xF0001));
+}
+
+test "weather icons: text after an icon starts past its ink" {
+    const t = std.testing;
+    var font = font_mod.Font.init(t.allocator, font_mod.FONT_PATH, 13) catch return error.SkipZigTest;
+    defer font.deinit();
+    const W: usize = 400;
+    const H: usize = 200;
+    const buf = try t.allocator.alloc(u32, W * H);
+    defer t.allocator.free(buf);
+    var theme: Theme = .{};
+    const c = Canvas{ .pixels = buf.ptr, .width = W, .height = H, .font = &font, .theme = &theme };
+    const icons = [_]u32{ 0xE30D, 0xE32B, 0xE302, 0xE379, 0xE312, 0xE303, 0xE31B, 0xE318, 0xE309, 0xE31A, 0xE31D, 0xE374 };
+    var overhangs: usize = 0;
+    for (icons) |cp| {
+        var ib: [4]u8 = undefined;
+        const il = utf8Encode(cp, &ib);
+        // 1x, as the forecast strip draws it.
+        @memset(buf, 0);
+        const x0: i64 = 50;
+        _ = c.drawText(x0, 40, ib[0..il], 0xFFFFFFFF);
+        const ink = testInkRight(buf, W);
+        if (ink >= 0) try t.expect(ink < x0 + c.textWidth(ib[0..il]));
+        const g = try font.glyph(cp);
+        if (ink >= x0 + g.advance_x) overhangs += 1;
+        // Scaled, as the header draws it.
+        const big = font.glyphScaled(cp, 4) catch continue;
+        defer font.gpa.free(big.pixels);
+        @memset(buf, 0);
+        const adv = drawBigIcon(c, x0, 10, &big, 0xFFFFFFFF);
+        const big_ink = testInkRight(buf, W);
+        if (big_ink >= 0) try t.expect(big_ink < x0 + adv);
+    }
+    // The case the layout has to survive: in this face at least one
+    // weather icon really does draw past its advance (else this test
+    // would prove nothing about the font the desktop ships).
+    try t.expect(overhangs > 0);
 }
 
 test "zoom scales layout constants" {
@@ -6245,7 +6322,7 @@ fn cpAdvance(c: Canvas, s: []const u8, start: usize, end: usize) i64 {
     var j = start;
     const cp = nextUtf8Codepoint(s, &j) orelse return 0;
     const g = c.font.glyph(cp) catch return 0;
-    return g.advance_x;
+    return glyphAdvance(g, cp);
 }
 
 test "icons: exec tokenizing strips field codes and honors quotes" {
@@ -6321,7 +6398,7 @@ test "icons: grid sizing" {
 pub const FontMeasure = struct {
     font: *font_mod.Font,
     pub fn advance(self: FontMeasure, cp: u32) i64 {
-        return (self.font.glyph(cp) catch return 8).advance_x;
+        return glyphAdvance(self.font.glyph(cp) catch return 8, cp);
     }
 };
 

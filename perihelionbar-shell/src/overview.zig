@@ -154,7 +154,7 @@ fn measure(font: *font_mod.Font, text: []const u8) i64 {
     var total: i64 = 0;
     var i: usize = 0;
     while (nextCp(text, &i)) |cp| {
-        total += (font.glyph(cp) catch continue).advance_x;
+        total += widgets_mod.glyphAdvance(font.glyph(cp) catch continue, cp);
     }
     return total;
 }
