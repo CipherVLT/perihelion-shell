@@ -137,11 +137,27 @@ Singleton {
             return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1;
         });
 
+        // Every open runs this three or more times (AppModel.refresh()), and
+        // almost always finds the same catalogue. Assigning a new array
+        // anyway re-ran visibleApps, reset the grid's model and rebuilt every
+        // tile and its image on each pass. When nothing a tile shows has
+        // changed, keep the array. (Items hold no DesktopEntry, so there is
+        // no stale handle to refresh: launch() looks the entry up by id.)
+        var sig = "";
+        for (var j = 0; j < out.length; j++)
+            sig += out[j].id + "\u0001" + out[j].name + "\u0001" + out[j].icon
+                + "\u0001" + out[j].cat + "\u0001" + out[j].keywords.join(",") + "\u0002";
+        if (ready && sig === catalogueSig && apps.length === out.length)
+            return true;
+        catalogueSig = sig;
         apps = out;
         ready = true;
         console.log("APPS loaded=" + out.length);
         return true;
     }
+
+    // What the grid showed after the last load(); see the end of load().
+    property string catalogueSig: ""
 
     Timer {
         interval: 300

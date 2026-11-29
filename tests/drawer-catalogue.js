@@ -7,6 +7,9 @@
 //   its DesktopEntry objects on every applications-folder rescan: the next
 //   tile then wrapped a deleted object (both quickshell crash reports).
 // - launch() acts on the entry DesktopEntries holds *now*, looked up by id.
+// - A reload that finds the same catalogue keeps the same `apps` array, so
+//   the grid's model is not reset and every tile rebuilt on each open (an
+//   open runs load() three or more times); a real change assigns a new one.
 //
 //   node tests/drawer-catalogue.js
 "use strict";
@@ -76,4 +79,20 @@ check("launch uses the live entry", executed.length === 1 && executed[0] === ent
 entries = [entries[1]];
 fns.launch(item);
 check("launch of a removed app does nothing", executed.length, 1);
+
+// Reloads: start over with a fresh catalogue.
+entries = [entry("a", "Alpha", "alpha"), entry("b", "Beta", "beta")];
+scope.ready = false; scope.catalogueSig = ""; assigns = 0;
+check("first load assigns", fns.load(true) && assigns, 1);
+const first = scope.apps;
+entries[0] = entry("a", "Alpha", "alpha"); // Quickshell hands out new objects
+fns.load(true); fns.load(true); fns.load(true);
+check("same catalogue: no new array", assigns, 1);
+check("same catalogue: same array", scope.apps === first, true);
+entries[1] = entry("b", "Beta 2", "beta");
+fns.load(true);
+check("renamed app: new array", assigns, 2);
+entries.push(entry("c", "Gamma", "gamma"));
+fns.load(true);
+check("new app: new array", assigns === 3 && scope.apps.length === 3, true);
 process.exit(fail);
