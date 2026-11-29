@@ -119,7 +119,7 @@ jobs:
         run: /opt/zig/zig build test-welcome
       - name: Unit-test the theme settings writers
         working-directory: perihelionbar
-        run: /opt/zig/zig test src/desk_theme.zig -lc
+        run: /opt/zig/zig build test-desk-theme
       - name: Unit-test the Display page (outputs, rules, colour presets, EDID, ICC, night light)
         working-directory: perihelionbar
         run: |

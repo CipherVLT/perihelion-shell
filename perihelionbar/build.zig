@@ -314,6 +314,19 @@ pub fn build(b: *Build) !void {
     const shm_pool_test_step = b.step("test-shm-pool", "Run src/shm_pool.zig unit tests");
     shm_pool_test_step.dependOn(&b.addRunArtifact(shm_pool_tests).step);
 
+    // `zig build test-desk-theme`: the theme settings writers
+    // (src/desk_theme.zig, which forks through src/spawn.zig).
+    const desk_theme_mod = b.createModule(.{
+        .root_source_file = b.path("src/desk_theme.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    desk_theme_mod.addImport("spawn", spawn_mod);
+    const desk_theme_tests = b.addTest(.{ .root_module = desk_theme_mod, .use_llvm = true, .use_lld = true });
+    const desk_theme_test_step = b.step("test-desk-theme", "Run src/desk_theme.zig unit tests");
+    desk_theme_test_step.dependOn(&b.addRunArtifact(desk_theme_tests).step);
+
     // `zig build test-spawn`: SIGPIPE reset, PDEATHSIG, stop() and reaping.
     const spawn_tests = b.addTest(.{ .root_module = spawn_mod, .use_llvm = true, .use_lld = true });
     const spawn_test_step = b.step("test-spawn", "Run src/spawn.zig unit tests");
