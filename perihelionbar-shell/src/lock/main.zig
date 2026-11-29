@@ -19,8 +19,15 @@
 //!     with secureZero after every attempt and on exit. Nothing is logged
 //!     about it — not even its length.
 //!
+//! Blanking (OLED burn-in): once locked, BLANK_AFTER_MS without input
+//! (ext-idle-notify) powers every monitor off (wlr-output-power-management)
+//! and dims the lock frame to near black for any monitor that stays on.
+//! Input wakes them; unlocking, a stop signal and the compositor ending the
+//! lock all power them back on first.
+//!
 //! Logs: state changes only (locked, unlocked, wrong attempt, PAM
-//! unavailable, surfaces added and removed), in the shell's log folder.
+//! unavailable, surfaces added and removed, blank and wake), in the shell's
+//! log folder.
 
 const std = @import("std");
 const linux = std.os.linux;
@@ -28,6 +35,7 @@ const posix = std.posix;
 const wayland = @import("wayland");
 const wl = wayland.client.wl;
 const ext = wayland.client.ext;
+const zwlr = wayland.client.zwlr;
 const logging = @import("logging");
 const cli_version = @import("cli_version");
 const logic = @import("logic.zig");
@@ -231,7 +239,22 @@ const Output = struct {
     mode_w: u32 = 0,
     mode_h: u32 = 0,
     surf: ?*LockSurface = null,
+    /// Power control, held only while blank (it is exclusive per output).
+    power: ?*zwlr.OutputPowerV1 = null,
 };
+
+fn powerListener(power: *zwlr.OutputPowerV1, event: zwlr.OutputPowerV1.Event, out: *Output) void {
+    switch (event) {
+        .mode => {},
+        .failed => {
+            // No DPMS on this monitor (or another client holds it): the
+            // near-black dim is all it gets.
+            logging.warn("lock: output {d} cannot be powered off; dimming it instead", .{out.name});
+            power.destroy();
+            out.power = null;
+        },
+    }
+}
 
 fn outputListener(_: *wl.Output, event: wl.Output.Event, out: *Output) void {
     switch (event) {
@@ -270,6 +293,11 @@ const State = struct {
     locked_event: bool = false,
     finished_event: bool = false,
     outputs: std.ArrayList(*Output) = .empty,
+    power_manager: ?*zwlr.OutputPowerManagerV1 = null,
+    idle_notifier: ?*ext.IdleNotifierV1 = null,
+    idle_notifier_version: u32 = 0,
+    idle: ?*ext.IdleNotificationV1 = null,
+    blank: logic.Blank = .{},
 
     session: logic.Session = .{},
     readiness: logic.Readiness = .{ .started_ms = 0 },
@@ -324,6 +352,7 @@ const State = struct {
                 ls.destroy(self.gpa);
                 logging.step("lock: surface removed (output {d})", .{name});
             }
+            if (out.power) |p| p.destroy();
             out.wl_output.release();
             self.gpa.destroy(out);
             _ = self.outputs.swapRemove(i);
@@ -400,6 +429,7 @@ const State = struct {
             .caret_on = @mod(tm.sec, 2) == 0,
             .avatar = self.avatar,
             .palette = self.palette,
+            .dim = self.blank.dim(),
         };
     }
 
@@ -462,11 +492,76 @@ const State = struct {
         if (minute != self.shown_minute or (caret_matters and caret != self.shown_caret)) self.paintAll();
     }
 
+    /// The lock is confirmed: start the idle timer that blanks the screens.
+    fn armBlank(self: *State) void {
+        if (self.idle != null) return;
+        const notifier = self.idle_notifier orelse {
+            logging.warn("lock: the compositor has no ext-idle-notify-v1; screens stay on", .{});
+            return;
+        };
+        const seat = self.seat orelse return;
+        const n = if (logic.idleIgnoresInhibitors(self.idle_notifier_version))
+            notifier.getInputIdleNotification(logic.BLANK_AFTER_MS, seat)
+        else
+            notifier.getIdleNotification(logic.BLANK_AFTER_MS, seat);
+        self.idle = n catch return;
+        self.idle.?.setListener(*State, idleListener, self);
+        self.blank.arm();
+    }
+
+    /// Asks every monitor to power off (`off`) or back on. Power objects
+    /// exist only while off, so wlopm and friends work the rest of the time.
+    fn setPower(self: *State, off: bool) void {
+        for (self.outputs.items) |out| {
+            if (off) {
+                if (out.power != null) continue;
+                const mgr = self.power_manager orelse return;
+                const p = mgr.getOutputPower(out.wl_output) catch continue;
+                p.setListener(*Output, powerListener, out);
+                p.setMode(.off);
+                out.power = p;
+            } else if (out.power) |p| {
+                p.setMode(.on);
+                p.destroy();
+                out.power = null;
+            }
+        }
+    }
+
+    fn applyBlank(self: *State, action: logic.BlankAction, repaint: bool) void {
+        switch (action) {
+            .none => return,
+            .blank => {
+                if (self.power_manager == null) logging.warn("lock: the compositor has no wlr-output-power-management; dimming only", .{});
+                logging.step("lock: idle, screens off", .{});
+                // Dimmed frame first, so a monitor that cannot power off
+                // goes near black instead of keeping the bright lock.
+                if (repaint) self.paintAll();
+                self.setPower(true);
+            },
+            .wake => {
+                logging.step("lock: input, screens on", .{});
+                self.setPower(false);
+                if (repaint) self.paintAll();
+            },
+        }
+        _ = self.display.flush();
+    }
+
+    /// Unlocking or leaving: screens back on, no more blanking.
+    fn disarmBlank(self: *State) void {
+        self.applyBlank(self.blank.disarm(), false);
+        if (self.idle) |n| n.destroy();
+        self.idle = null;
+        _ = self.display.flush();
+    }
+
     /// Correct password: the only path that unlocks.
     fn unlock(self: *State) void {
         if (self.unlocked) return;
         const lock = self.lock orelse return;
         if (!self.locked_event) return;
+        self.disarmBlank();
         self.unlocked = true;
         lock.unlockAndDestroy();
         self.lock = null;
@@ -532,6 +627,12 @@ fn registryListener(registry: *wl.Registry, event: wl.Registry.Event, st: *State
                 seat.setListener(*State, seatListener, st);
             } else if (std.mem.eql(u8, iface, "ext_session_lock_manager_v1")) {
                 st.manager = registry.bind(g.name, ext.SessionLockManagerV1, 1) catch return;
+            } else if (std.mem.eql(u8, iface, "ext_idle_notifier_v1")) {
+                const v = @min(g.version, 2);
+                st.idle_notifier = registry.bind(g.name, ext.IdleNotifierV1, v) catch return;
+                st.idle_notifier_version = v;
+            } else if (std.mem.eql(u8, iface, "zwlr_output_power_manager_v1")) {
+                st.power_manager = registry.bind(g.name, zwlr.OutputPowerManagerV1, 1) catch return;
             } else if (std.mem.eql(u8, iface, "wl_output")) {
                 if (g.version < 2) return; // scale needs v2; every compositor in use has v4
                 const o = registry.bind(g.name, wl.Output, @min(g.version, 4)) catch return;
@@ -631,6 +732,13 @@ fn keyboardListener(_: *wl.Keyboard, event: wl.Keyboard.Event, st: *State) void 
     }
 }
 
+fn idleListener(_: *ext.IdleNotificationV1, event: ext.IdleNotificationV1.Event, st: *State) void {
+    switch (event) {
+        .idled => st.applyBlank(st.blank.idled(), true),
+        .resumed => st.applyBlank(st.blank.resumed(), true),
+    }
+}
+
 fn lockListener(_: *ext.SessionLockV1, event: ext.SessionLockV1.Event, st: *State) void {
     switch (event) {
         .locked => {
@@ -638,6 +746,7 @@ fn lockListener(_: *ext.SessionLockV1, event: ext.SessionLockV1.Event, st: *Stat
             st.session.lockShown();
             st.readiness.locked = true;
             logging.step("lock: locked ({d} output(s))", .{st.readiness.surfaces});
+            st.armBlank();
             st.paintAll();
         },
         .finished => {
@@ -830,6 +939,10 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
 
     const code = run(st);
+    // Never leave the monitors dark: a stop signal or the compositor
+    // ending the lock still powers them back on (a lost display cannot).
+    st.disarmBlank();
+    _ = display.roundtrip();
     if (!st.unlocked) {
         // Leaving while locked (signal, lost display): no unlock request is
         // ever sent, so the compositor keeps the session locked.

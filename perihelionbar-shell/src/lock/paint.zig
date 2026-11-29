@@ -39,6 +39,9 @@ pub const View = struct {
     /// Darkening behind the date, username and hint, from the brightness of
     /// the backdrop behind each (logic.Legibility); all 0 on dark wallpapers.
     legibility: logic.Legibility = .{},
+    /// Black over the finished frame while the lock is idle (logic.Blank):
+    /// near black for monitors the compositor could not power off.
+    dim: f64 = 0,
 };
 
 const Rgba = struct { r: f64, g: f64, b: f64, a: f64 };
@@ -606,6 +609,10 @@ pub fn paintLock(cr: *Cr, w: i32, h: i32, view: *const View) void {
     }
     drawField(cr, &l, view);
     drawHint(cr, &l, view);
+    if (view.dim > 0) {
+        set(cr, .{ .r = 0, .g = 0, .b = 0, .a = view.dim });
+        cairo.cairo_paint(cr);
+    }
 }
 
 /// How much to darken behind the date, username and hint on this backdrop

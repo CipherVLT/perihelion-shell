@@ -25,6 +25,12 @@ pub fn build(b: *Build) !void {
     // The lock screen (perihelion-lockscreen, below): ext-session-lock-v1
     // from the system's wayland-protocols (staging, 1.25+).
     scanner.addSystemProtocol("staging/ext-session-lock/ext-session-lock-v1.xml");
+    // The lock screen powers the monitors off once nobody has touched it
+    // for a while (OLED burn-in): ext-idle-notify-v1 (wayland-protocols
+    // 1.27+) for the idle timer, wlr-output-power-management (vendored from
+    // swaywm/wlr-protocols) for DPMS.
+    scanner.addSystemProtocol("staging/ext-idle-notify/ext-idle-notify-v1.xml");
+    scanner.addCustomProtocol(b.path("protocols/wlr-output-power-management-unstable-v1.xml"));
 
     scanner.generate("wl_compositor", 4);
     scanner.generate("wl_shm", 1);
@@ -36,6 +42,8 @@ pub fn build(b: *Build) !void {
     // buffer_done handshake keeps the capture state machine trivial.
     scanner.generate("zwlr_screencopy_manager_v1", 3);
     scanner.generate("ext_session_lock_manager_v1", 1);
+    scanner.generate("ext_idle_notifier_v1", 2);
+    scanner.generate("zwlr_output_power_manager_v1", 1);
     // xdg_wm_base is generated too (the scanner pulls it in for surface
     // role wiring) even though the shell itself never creates an xdg window.
 

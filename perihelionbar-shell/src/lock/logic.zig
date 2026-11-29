@@ -562,9 +562,96 @@ pub const Readiness = struct {
     }
 };
 
+// --- screen blanking while locked ----------------------------------------------
+//
+// Lock screens on OLEDs burn in. Once the lock is up and nobody has touched
+// a key or the mouse for BLANK_AFTER_MS (ext-idle-notify), every monitor is
+// powered off (wlr-output-power-management, DPMS off) and the lock frame is
+// dimmed to near black, so a monitor the compositor cannot power off still
+// shows almost nothing. Input brings both back; unlocking or exiting always
+// powers the monitors on again.
+
+pub const BLANK_AFTER_MS: u32 = 30_000;
+/// Black drawn over the whole frame while blank (0.92: about 8% left).
+pub const BLANK_DIM: f64 = 0.92;
+
+pub const BlankAction = enum { none, blank, wake };
+
+pub const Blank = struct {
+    /// The lock is confirmed and the idle timer is armed.
+    armed: bool = false,
+    /// Idle fired and no input since: monitors off (or dimmed).
+    blank: bool = false,
+
+    pub fn arm(self: *Blank) void {
+        self.armed = true;
+    }
+
+    pub fn idled(self: *Blank) BlankAction {
+        if (!self.armed or self.blank) return .none;
+        self.blank = true;
+        return .blank;
+    }
+
+    pub fn resumed(self: *Blank) BlankAction {
+        if (!self.blank) return .none;
+        self.blank = false;
+        return .wake;
+    }
+
+    /// Unlocking or leaving: disarm, and wake if the screens are still off.
+    pub fn disarm(self: *Blank) BlankAction {
+        self.armed = false;
+        return self.resumed();
+    }
+
+    pub fn dim(self: *const Blank) f64 {
+        return if (self.blank) BLANK_DIM else 0.0;
+    }
+};
+
+/// ext_idle_notifier_v1 v2 has input-only idle notifications, which ignore
+/// idle inhibitors: an inhibitor left by an app hidden under the lock must
+/// not keep an OLED lit.
+pub fn idleIgnoresInhibitors(notifier_version: u32) bool {
+    return notifier_version >= 2;
+}
+
 // --- tests -------------------------------------------------------------------
 
 const tt = std.testing;
+
+test "blank: nothing before the lock is armed" {
+    var b: Blank = .{};
+    try tt.expectEqual(BlankAction.none, b.idled());
+    try tt.expectEqual(@as(f64, 0), b.dim());
+}
+
+test "blank: idle blanks once, input wakes once" {
+    var b: Blank = .{};
+    b.arm();
+    try tt.expectEqual(BlankAction.blank, b.idled());
+    try tt.expectEqual(BlankAction.none, b.idled());
+    try tt.expectEqual(BLANK_DIM, b.dim());
+    try tt.expectEqual(BlankAction.wake, b.resumed());
+    try tt.expectEqual(BlankAction.none, b.resumed());
+    try tt.expectEqual(@as(f64, 0), b.dim());
+    try tt.expectEqual(BlankAction.blank, b.idled());
+}
+
+test "blank: disarm wakes blank screens and stops further blanking" {
+    var b: Blank = .{};
+    b.arm();
+    _ = b.idled();
+    try tt.expectEqual(BlankAction.wake, b.disarm());
+    try tt.expectEqual(BlankAction.none, b.idled());
+    try tt.expectEqual(BlankAction.none, b.disarm());
+}
+
+test "blank: input-only idle needs notifier v2" {
+    try tt.expect(!idleIgnoresInhibitors(1));
+    try tt.expect(idleIgnoresInhibitors(2));
+}
 
 /// Stands in for the PAM worker: records what it was given, never runs PAM.
 const FakeWorker = struct {
