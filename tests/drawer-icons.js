@@ -1,11 +1,15 @@
-// Runs the app drawer's icon scan (quickshell/appdrawer/Icons.qml) outside
-// Quickshell: the same shell script and the same ranking functions, taken
-// from the QML file itself, so this tests what ships.
+// Runs the app drawer's icon scan outside Quickshell: the same script
+// (quickshell/appdrawer/icon-scan.sh) and the same ranking functions, taken
+// from Icons.qml itself, so this tests what ships.
 //
-//   node tests/drawer-icons.js HOME NAME...    print the icon picked for each NAME
+//   node tests/drawer-icons.js HOME [--stamp S] NAME...
 //
-// HOME is the home folder whose gtk-3.0/settings.ini names the theme and whose
-// .icons / .local/share/icons are searched (with /usr/share/icons).
+// Prints "chain A>B", "stamp S", "unchanged" when the script said so, and
+// the icon picked for each NAME. HOME is the home folder whose
+// gtk-3.0/settings.ini names the theme, whose .icons / .local/share/icons
+// are searched, and whose .local/share/applications holds the desktop
+// entries (XDG_DATA_DIRS is pointed at HOME/share so the host's own entries
+// stay out of it). PIXMAPS defaults to HOME/pixmaps.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -13,9 +17,7 @@ const { execFileSync } = require("child_process");
 
 const qml = fs.readFileSync(path.join(__dirname, "../quickshell/appdrawer/Icons.qml"), "utf8");
 
-const scanSrc = qml.match(/scanScript:\s*(\[[\s\S]*?\])\.join\("\\n"\)/);
-if (!scanSrc) throw new Error("scanScript not found in Icons.qml");
-const script = eval(scanSrc[1]).join("\n");
+const script = path.join(__dirname, "../quickshell/appdrawer/icon-scan.sh");
 
 function grabFn(name) {
     const start = qml.indexOf("function " + name + "(");
@@ -29,7 +31,10 @@ function grabFn(name) {
 }
 
 const home = process.argv[2];
-const names = process.argv.slice(3);
+let args = process.argv.slice(3);
+let stamp = "";
+if (args[0] === "--stamp") { stamp = args[1]; args = args.slice(2); }
+const names = args;
 const root = {
     themeRoots: ["/usr/share/icons", home + "/.local/share/icons", home + "/.icons"],
 };
@@ -42,16 +47,23 @@ globalThis.sizeRank = bound.sizeRank;
 globalThis.rankOf = bound.rankOf;
 globalThis.themeRoots = root.themeRoots;
 
-const out = execFileSync("sh", ["-c", script, "appdrawer-icons",
+const out = execFileSync("sh", [script, stamp, home + "/pixmaps",
     "/usr/share/icons", home + "/.local/share/icons", home + "/.icons"],
-    { env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home + "/.config" }, maxBuffer: 1 << 28 }).toString();
+    { env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home + "/.config",
+             XDG_DATA_HOME: home + "/.local/share", XDG_DATA_DIRS: home + "/share" },
+      maxBuffer: 1 << 28 }).toString();
 
 const chain = [];
 const map = {};
+let lines = 0;
 for (const raw of out.split("\n")) {
     const l = raw.trim();
     if (l.startsWith("@@theme ")) chain.push(l.substring(8));
-    else if (l.length > 0) bound.offer(map, chain, l);
+    else if (l.startsWith("@@stamp ")) console.log("stamp " + l.substring(8));
+    else if (l === "@@unchanged") console.log("unchanged");
+    else if (l.length > 0) { lines++; bound.offer(map, chain, l); }
 }
 console.log("chain " + chain.join(">"));
+console.log("paths " + lines);
+console.log("names " + Object.keys(map).sort().join(","));
 for (const n of names) console.log(n + " " + (map[n] ? map[n].path : "(none)"));

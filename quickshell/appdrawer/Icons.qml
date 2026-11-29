@@ -9,85 +9,53 @@ import Quickshell.Io
 // fails with Image.Error even though the file is installed, and this Qt build
 // has no theme-aware Image type (IconImage exists in
 // libQt6QuickControls2Impl but exposes no fromTheme, and Quickshell's
-// IconImage is only a thin Image wrapper). So we resolve names ourselves with
-// a single one-shot `find` over the app-icon directories, then pick the best
-// candidate per name. One subprocess per scan (~4k lines), no cache file to go
-// stale: once at startup, then again whenever the drawer opens so icons
-// installed alongside new apps resolve on their first appearance.
+// IconImage is only a thin Image wrapper). So we resolve names ourselves:
+// icon-scan.sh lists candidate files, then we pick the best one per name.
 //
 // The icon theme picked in Perihelion Settings (gtk-icon-theme-name in
 // ~/.config/gtk-3.0/settings.ini) wins, then the themes it inherits from,
-// then hicolor and the plain/Flatpak locations, and only then any other
-// installed theme (for a name nothing above has). Each scan builds a fresh
-// map, so a theme change takes effect the next time the drawer opens.
+// then hicolor, the loose/pixmaps files and Flatpak exports, and only then
+// any other installed theme (for a name nothing above has).
+//
+// The scan runs at startup and on every open, but icon-scan.sh only walks
+// when its stamp (theme chain, the set of Icon= names, folder mtimes)
+// differs from the last one; otherwise it answers "@@unchanged" in ~15 ms
+// and the map here is left alone. It only lists files for names a desktop
+// entry asks for: ~500 lines instead of the ~130,000 paths (~9 MB) the old
+// walk of every theme handed to this JS heap on each Super+A.
 Singleton {
     id: root
 
-    // Roots are walked at runtime (see AppModel's rescan note). HOME paths are
-    // built with Quickshell.env("HOME") because plain QML strings do NOT
-    // interpolate `${...}`: the ${HOME} roots used to sit here as literal
-    // strings, `find` skipped the nonexistent paths, and every icon that only
-    // exists in a user directory -- Lutris game art, user flatpak exports --
-    // silently resolved to nothing and drew a text glyph instead.
+    // Theme roots, handed to icon-scan.sh. HOME paths are built with
+    // Quickshell.env("HOME") because plain QML strings do NOT interpolate
+    // `${...}`: literal ${HOME} roots once made every user-directory icon
+    // (Lutris art, user flatpak exports) resolve to nothing. Flatpak's
+    // appstream store is not walked any more: it holds art for the whole
+    // Flathub catalogue (~6,800 files), while an installed flatpak exports
+    // its own icon into exports/share/icons.
     readonly property var roots: [
         "/usr/share/icons",
-        "/usr/share/pixmaps",
         (Quickshell.env("HOME") || "") + "/.local/share/icons",
         (Quickshell.env("HOME") || "") + "/.icons",
-        // Flatpaks do NOT install into /usr/share/icons. Their desktop entries
-        // declare icon names like `io.github.shiftey.Desktop` that only exist
-        // in flatpak's own appstream store, under a per-app hash directory.
-        "/var/lib/flatpak/appstream",
         "/var/lib/flatpak/exports/share/icons",
         (Quickshell.env("HOME") || "") + "/.local/share/flatpak/exports/share/icons"
     ]
+    readonly property string pixmaps: "/usr/share/pixmaps"
+
+    // icon-scan.sh next to this file, as a plain path.
+    readonly property string scanScript: decodeURIComponent(
+        Qt.resolvedUrl("icon-scan.sh").toString().replace(/^file:\/\//, ""))
+
+    // The last scan's stamp; a scan that finds the same one changes nothing.
+    property string stamp: ""
 
     property var best: ({})     // basename -> { path: ..., rank: ... }
-
-    readonly property string scanScript: [
-        'cfg="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/settings.ini"',
-        'theme=$(sed -n "s/^[[:space:]]*gtk-icon-theme-name[[:space:]]*=[[:space:]]*//p" "$cfg" 2>/dev/null | head -n 1 | tr -d "\\r")',
-        'queue=$theme; seen=,; n=0; dirs=',
-        'while [ -n "$queue" ] && [ "$n" -lt 8 ]; do',
-        '  t=${queue%%,*}',
-        '  if [ "$t" = "$queue" ]; then queue=; else queue=${queue#*,}; fi',
-        '  t=$(printf %s "$t" | tr -d " \\t")',
-        '  case "$t" in ""|hicolor|*/*) continue ;; esac',
-        '  case "$seen" in *",$t,"*) continue ;; esac',
-        '  seen="$seen$t,"; n=$((n + 1)); echo "@@theme $t"',
-        '  inh=',
-        '  for r in "$@"; do',
-        '    if [ -f "$r/$t/index.theme" ]; then',
-        '      dirs="$dirs$r/$t',
-        '"',
-        '      [ -n "$inh" ] || inh=$(sed -n "/^\\[Icon Theme\\]/,/^\\[/s/^Inherits[[:space:]]*=[[:space:]]*//p" "$r/$t/index.theme" | head -n 1 | tr -d "\\r")',
-        '    fi',
-        '  done',
-        '  [ -n "$inh" ] && queue="${queue:+$queue,}$inh"',
-        'done',
-        "find \"$@\" -type f \\( -iname '*.png' -o -iname '*.svg' -o -iname '*.xpm' \\) 2>/dev/null",
-        // The picked theme and what it inherits, again, following symlinked
-        // folders: a variant such as MacTahoe-dark or Papirus-Dark keeps most
-        // of its icons behind links into its base theme, which the walk above
-        // does not enter. The paths keep the variant's name, so they rank as
-        // the picked theme. "@2x" folders are links back into the same theme.
-        'printf %s "$dirs" | while IFS= read -r d; do',
-        "  [ -n \"$d\" ] && find -L \"$d\" -name '*@2x' -prune -o -type f \\( -iname '*.png' -o -iname '*.svg' -o -iname '*.xpm' \\) -print 2>/dev/null",
-        'done',
-        'exit 0'
-    ].join("\n")
 
     // The picked theme and the ones it inherits, best first (from the scan).
     property var themeChain: []
 
     // Icon roots whose next path segment is a theme name.
-    readonly property var themeRoots: [
-        "/usr/share/icons",
-        (Quickshell.env("HOME") || "") + "/.local/share/icons",
-        (Quickshell.env("HOME") || "") + "/.icons",
-        "/var/lib/flatpak/exports/share/icons",
-        (Quickshell.env("HOME") || "") + "/.local/share/flatpak/exports/share/icons"
-    ]
+    readonly property var themeRoots: roots
 
     // The theme a path belongs to ("" when it is not under a theme root).
     function themeOf(path) {
@@ -112,10 +80,9 @@ Singleton {
     // scan finished and no rescan is in flight.
     readonly property bool settled: ready && !scanning
 
-    // Re-run the directory walk so icons installed after startup resolve too
-    // (drawn from the same story as AppModel.refresh()). The collector merges
-    // into the existing map -- offer() keeps the higher-ranked candidate -- so
-    // stale entries linger harmlessly and new files simply show up.
+    // Ask icon-scan.sh again so icons installed after startup resolve too
+    // (called by AppModel.refresh() on every open). Cheap when nothing
+    // changed: the script compares stamps and the map is kept as is.
     function rescan() {
         if (scan.running)
             return;
@@ -140,17 +107,6 @@ Singleton {
     // Size and format preference within one tier.
     function sizeRank(path) {
         var ext = path.substring(path.lastIndexOf(".") + 1).toLowerCase();
-
-        // Flatpak appstream art is generic 64/128px raster art kept in a cache
-        // store, not a themed icon. Rank it below every real theme tier (whose
-        // lowest is ~201 for a 1px icon) so a genuine themed icon always wins
-        // and this only ever fills a genuine gap. Within appstream, prefer the
-        // 128px copy over the 64px one; the cap keeps the best possible
-        // appstream rank (170) below that ~201 floor.
-        if (path.indexOf("/appstream/") !== -1) {
-            var sm = path.match(/\/icons\/(\d+)x\d+\//);
-            return 150 + (sm ? Math.min(20, parseInt(sm[1], 10) / 8) : 0);
-        }
 
         var score = 0;
 
@@ -212,38 +168,48 @@ Singleton {
 
     Process {
         id: scan
-        // The argument list is built from `roots` rather than hardcoding
-        // roots[0..3]: a hardcoded index list silently skips any root added
-        // later, which is exactly the bug that left every Flatpak icon missing.
-        //
-        // `sh -c 'find "$@"' sh <roots...>` so that roots which do not exist on
-        // this machine are skipped instead of making `find` exit non-zero, and
-        // the trailing `exit 0` keeps a missing optional root from looking like
-        // a scan failure.
-        //
-        // Before the walk, the script prints the picked theme and the themes
-        // it inherits (breadth first, hicolor left out) as "@@theme NAME"
-        // lines, read from settings.ini and each theme's index.theme.
-        command: ["sh", "-c", root.scanScript, "appdrawer-icons"].concat(root.roots)
+        // `sh icon-scan.sh STAMP PIXMAPS ROOT...`; roots that do not exist on
+        // this machine are skipped by the script, which always exits 0.
+        command: ["sh", root.scanScript, root.stamp, root.pixmaps].concat(root.roots)
         running: true
         stdout: StdioCollector {
             onStreamFinished: {
                 var lines = String(this.text).split("\n");
                 var chain = [];
-                var map = {};
+                var map = null;
+                var stamp = "";
                 for (var i = 0; i < lines.length; i++) {
                     var l = lines[i].trim();
-                    if (l.indexOf("@@theme ") === 0)
+                    if (l.length === 0)
+                        continue;
+                    if (l.indexOf("@@theme ") === 0) {
                         chain.push(l.substring(8));
-                    else if (l.length > 0)
+                    } else if (l.indexOf("@@stamp ") === 0) {
+                        stamp = l.substring(8);
+                    } else if (l === "@@unchanged") {
+                        break;
+                    } else {
+                        if (map === null)
+                            map = {};
                         root.offer(map, chain, l);
+                    }
                 }
-                // A fresh map each scan: winners from the previous theme
-                // must not linger.
+                lines = null;
+                if (stamp !== "" && stamp === root.stamp && map === null) {
+                    // Nothing on disk moved: keep the map, allocate nothing.
+                    root.scanning = false;
+                    return;
+                }
+                // A fresh map each changed scan: winners from the previous
+                // theme must not linger. The old map is dropped here and
+                // collected now rather than at the engine's leisure, so the
+                // daemon's heap does not keep two catalogues around.
                 root.themeChain = chain;
-                root.best = map;
+                root.best = map || {};
+                root.stamp = stamp;
                 root.ready = true;
                 root.scanning = false;
+                gc();
                 console.log("ICONS ready entries=" + Object.keys(root.best).length + " theme=" + chain.join(">"));
             }
         }

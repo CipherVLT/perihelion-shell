@@ -366,6 +366,7 @@ pub const ALLOWLIST = [_]Allowed{
     .{ .src = "appdrawer/Distro.qml", .dest = "~/.local/share/perihelionbar/appdrawer/Distro.qml", .mode = 0o644, .scope = .home },
     .{ .src = "appdrawer/Drawer.qml", .dest = "~/.local/share/perihelionbar/appdrawer/Drawer.qml", .mode = 0o644, .scope = .home },
     .{ .src = "appdrawer/Icons.qml", .dest = "~/.local/share/perihelionbar/appdrawer/Icons.qml", .mode = 0o644, .scope = .home },
+    .{ .src = "appdrawer/icon-scan.sh", .dest = "~/.local/share/perihelionbar/appdrawer/icon-scan.sh", .mode = 0o644, .scope = .home },
     .{ .src = "appdrawer/ScrollIndicator.qml", .dest = "~/.local/share/perihelionbar/appdrawer/ScrollIndicator.qml", .mode = 0o644, .scope = .home },
     .{ .src = "appdrawer/SmoothWheel.qml", .dest = "~/.local/share/perihelionbar/appdrawer/SmoothWheel.qml", .mode = 0o644, .scope = .home },
     .{ .src = "appdrawer/Theme.qml", .dest = "~/.local/share/perihelionbar/appdrawer/Theme.qml", .mode = 0o644, .scope = .home },

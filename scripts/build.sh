@@ -192,7 +192,7 @@ install_support_files() {
 install_drawer_qml() {
     local dest="${XDG_DATA_HOME:-$HOME/.local/share}/perihelionbar/appdrawer" f changed=0
     mkdir -p "${dest}"
-    for f in "${SRC_DIR}"/quickshell/appdrawer/*.qml; do
+    for f in "${SRC_DIR}"/quickshell/appdrawer/*.qml "${SRC_DIR}"/quickshell/appdrawer/*.sh; do
         if ! cmp -s "${f}" "${dest}/$(basename "${f}")"; then
             install -m644 "${f}" "${dest}/"
             changed=1

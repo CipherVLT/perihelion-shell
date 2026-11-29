@@ -29,6 +29,7 @@ check test -d /usr/share/perihelion/palettes
 check test -f /usr/share/applications/perihelion-settings.desktop
 check test -f /usr/share/icons/hicolor/48x48/apps/perihelion-settings.png
 check test -f "${HOME}/.local/share/perihelionbar/appdrawer/shell.qml"
+check test -f "${HOME}/.local/share/perihelionbar/appdrawer/icon-scan.sh"
 check test -f "${HOME}/.local/share/perihelionbar/appdrawer/favourites.json"
 
 echo "== Settings > Updates"
