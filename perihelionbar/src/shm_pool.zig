@@ -104,6 +104,15 @@ pub const Region = struct {
         for (other.items()) |r| self.add(r);
     }
 
+    /// Every part of the region lies inside `r` (an empty region does).
+    pub fn within(self: *const Region, r: Rect) bool {
+        if (self.full) return false;
+        for (self.items()) |x| {
+            if (x.x < r.x or x.y < r.y or x.x + x.w > r.x + r.w or x.y + x.h > r.y + r.h) return false;
+        }
+        return true;
+    }
+
     pub fn bbox(self: *const Region, w: u32, h: u32) Rect {
         if (self.full) return .{ .x = 0, .y = 0, .w = @intCast(w), .h = @intCast(h) };
         var box = Rect{ .x = 0, .y = 0, .w = 0, .h = 0 };
@@ -406,6 +415,45 @@ pub const FramePacer = struct {
 
     pub fn stuck(self: *const FramePacer, now_ms: i64) bool {
         return self.pending and self.dirty and now_ms - self.since_ms >= WATCHDOG_MS;
+    }
+};
+
+/// Pacing for a surface that animates (Glance, the overview): after each
+/// committed animation frame, the next step waits for the compositor's
+/// frame callback instead of a 16 ms timer, so frames follow the output's
+/// refresh and none is drawn that the compositor would not show. If no
+/// callback comes within FALLBACK_MS (output asleep, surface not shown yet:
+/// the first frames are fully transparent), the next step runs anyway, so
+/// an open or close animation always ends. Not animating: no deadline.
+pub const AnimPacer = struct {
+    pub const FALLBACK_MS: i64 = 100;
+
+    waiting: bool = false,
+    sent_ms: i64 = 0,
+
+    /// A frame was committed with a frame callback requested.
+    pub fn sent(self: *AnimPacer, now_ms: i64) void {
+        self.waiting = true;
+        self.sent_ms = now_ms;
+    }
+
+    /// The frame callback arrived.
+    pub fn done(self: *AnimPacer) void {
+        self.waiting = false;
+    }
+
+    /// Whether the next animation step may run now.
+    pub fn ready(self: *const AnimPacer, now_ms: i64) bool {
+        return !self.waiting or now_ms - self.sent_ms >= FALLBACK_MS;
+    }
+
+    /// When the host loop must wake for the next step (only while animating).
+    pub fn deadline(self: *const AnimPacer, now_ms: i64) i64 {
+        return if (self.waiting) self.sent_ms + FALLBACK_MS else now_ms;
+    }
+
+    pub fn reset(self: *AnimPacer) void {
+        self.* = .{};
     }
 };
 
@@ -835,4 +883,31 @@ test "diffBox finds the changed area, null when identical" {
     a = b;
     b[3 * 8 + 7] = 1;
     try tt.expectEqual(Rect{ .x = 7, .y = 3, .w = 1, .h = 1 }, diffBox(&a, &b, 8, 4).?);
+}
+
+test "AnimPacer: steps on the frame callback, or after the fallback" {
+    var p = AnimPacer{};
+    try tt.expect(p.ready(0));
+    try tt.expectEqual(@as(i64, 5), p.deadline(5));
+    p.sent(10);
+    try tt.expect(!p.ready(11));
+    try tt.expect(!p.ready(10 + AnimPacer.FALLBACK_MS - 1));
+    try tt.expectEqual(10 + AnimPacer.FALLBACK_MS, p.deadline(12));
+    p.done();
+    try tt.expect(p.ready(12));
+    p.sent(20);
+    try tt.expect(p.ready(20 + AnimPacer.FALLBACK_MS)); // no callback: go anyway
+    p.reset();
+    try tt.expect(p.ready(0) and !p.waiting);
+}
+
+test "Region.within" {
+    const panel = Rect{ .x = 10, .y = 10, .w = 100, .h = 50 };
+    try tt.expect(Region.empty.within(panel));
+    try tt.expect(!Region.whole.within(panel));
+    var r = Region{};
+    r.add(.{ .x = 10, .y = 10, .w = 100, .h = 50 });
+    try tt.expect(r.within(panel));
+    r.add(.{ .x = 0, .y = 0, .w = 5, .h = 5 });
+    try tt.expect(!r.within(panel));
 }

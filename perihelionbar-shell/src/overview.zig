@@ -31,6 +31,8 @@ const zwlr = wayland.client.zwlr;
 const font_mod = @import("font");
 const logging = @import("logging");
 const widgets_mod = @import("widgets");
+const shm_pool = @import("shm_pool");
+const OvShm = shm_pool.WlBackend(wl);
 
 const MAX_WINS: usize = 64;
 const MAX_CLIENTS: usize = 128;
@@ -44,11 +46,10 @@ pub const DEFAULT_FAVS = [_][]const u8{ "foot", "firefox", "dolphin", "mpv", "st
 const OPEN_MS: i64 = 260;
 const CLOSE_MS: i64 = 200;
 const CAPTURE_TIMEOUT_MS: i64 = 600;
-/// Poll tick for the open/close animation — the host wakes us at this
-/// cadence while animating instead of leaning on wl_surface.frame (a
-/// compositor owes no frame callback for a still-transparent surface, so
-/// waiting on one deadlocks frame 0).
-const FRAME_MS: i64 = 16;
+// The open/close animation steps on the compositor's frame callback
+// (shm_pool.AnimPacer, with a fallback if none comes). A still transparent
+// frame (progress 0) asks for none: a compositor owes no callback for it,
+// so waiting on one would stall frame 0.
 
 // Layout constants (1920x1080 reference; everything else derives from them).
 const SEARCH_W: i64 = 520;
@@ -490,6 +491,14 @@ pub const Overview = struct {
     width: u32 = 0,
     height: u32 = 0,
     configured: bool = false,
+    /// Two reused full-output buffers (the second only while the
+    /// compositor still holds the first); null while closed. They replace
+    /// a new 2560x1440 memfd (14.7 MB) per frame.
+    shm_backend: OvShm = undefined,
+    pool: ?shm_pool.Pool(OvShm) = null,
+    draw_pending: bool = false,
+    frame_cb: ?*wl.Callback = null,
+    pacer: shm_pool.AnimPacer = .{},
 
     // Animation.
     anim: Anim = .closed,
@@ -1141,7 +1150,7 @@ pub const Overview = struct {
     pub fn pollTimeout(self: *Overview, now: i64) void {
         switch (self.anim) {
             .capturing => if (now >= self.capture_deadline) self.captureFailed("timeout"),
-            .opening, .closing => self.animateTo(now),
+            .opening, .closing => if (self.pacer.ready(now)) self.animateTo(now),
             else => {},
         }
     }
@@ -1151,7 +1160,8 @@ pub const Overview = struct {
     pub fn deadline(self: *const Overview) ?i64 {
         switch (self.anim) {
             .capturing => return self.capture_deadline,
-            .opening, .closing => return nowMs() + FRAME_MS,
+            // The frame callback wakes us; this is only its fallback.
+            .opening, .closing => return self.pacer.deadline(nowMs()),
             else => return null,
         }
     }
@@ -1215,6 +1225,12 @@ pub const Overview = struct {
             self.surface = null;
         }
         self.configured = false;
+        if (self.frame_cb) |cb| cb.destroy();
+        self.frame_cb = null;
+        self.pacer.reset();
+        if (self.pool) |*pool| pool.deinit();
+        self.pool = null;
+        self.draw_pending = false;
         self.width = 0;
         self.height = 0;
         self.abortCapture();
@@ -1264,10 +1280,8 @@ pub const Overview = struct {
     // --- animation ----------------------------------------------------------
 
     /// Advance the open/close fade — absolute-time based, so it's safe to
-    /// call from any poll tick (idempotent within a frame). The host wakes
-    /// us every FRAME_MS while animating; no wl_callback dance, which
-    /// matters because frame 0 is fully transparent and a compositor owes
-    /// no callback for a surface it has nothing to show for yet.
+    /// call from any poll tick (idempotent within a frame). Called when the
+    /// last frame's callback arrived (or its fallback ran out).
     fn animateTo(self: *Overview, now: i64) void {
         // Torn down between ticks: nothing left to animate.
         if (self.surface == null) return;
@@ -1751,25 +1765,22 @@ pub const Overview = struct {
         if (!self.configured or self.width == 0 or self.height == 0) return;
         const w = self.width;
         const h = self.height;
-        const stride = w * 4; // ARGB8888
-        const size: usize = @as(usize, stride) * h;
-
-        const fd = posix.memfd_create("perihelionbar-ov-frame", 0) catch |err| {
-            logging.err("overview: frame memfd: {}", .{err});
-            return;
-        };
-        defer _ = posix.system.close(fd);
-        switch (posix.errno(posix.system.ftruncate(fd, @intCast(size)))) {
-            .SUCCESS => {},
-            else => return,
+        if (self.pool == null) {
+            self.shm_backend = .{ .shm = self.shm };
+            self.pool = .init(&self.shm_backend, 2);
+            self.pool.?.setReleaseHook(self, bufferReleased);
         }
-        const data = posix.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0) catch |err| {
-            logging.err("overview: frame mmap: {}", .{err});
+        const pool = &self.pool.?;
+        const slot = (pool.acquire(w, h) catch |err| {
+            logging.err("overview: frame buffer: {}", .{err});
+            return;
+        }) orelse {
+            self.draw_pending = true; // both still on screen: drawn on release
             return;
         };
-        defer posix.munmap(data);
-        const pixels: [*]u32 = @ptrCast(@alignCast(data.ptr));
-        // No explicit clear: a fresh ftruncate'd memfd reads as zeros.
+        const pixels: [*]u32 = slot.pixels.ptr;
+        // A reused buffer holds the frame before last: start from clear.
+        @memset(slot.pixels, 0);
 
         var c = widgets_mod.Canvas{
             .pixels = pixels,
@@ -1809,19 +1820,39 @@ pub const Overview = struct {
             self.paintDash(&c, dy, p);
         }
 
-        const pool = self.shm.createPool(fd, @intCast(size)) catch |err| {
-            logging.err("overview: createPool: {}", .{err});
-            return;
-        };
-        defer pool.destroy();
-        const buffer = pool.createBuffer(0, @intCast(w), @intCast(h), @intCast(stride), .argb8888) catch |err| {
-            logging.err("overview: createBuffer: {}", .{err});
-            return;
-        };
-        defer buffer.destroy();
-        surface.attach(buffer, 0, 0);
+        surface.attach(OvShm.wlBuffer(slot), 0, 0);
         surface.damageBuffer(0, 0, @intCast(w), @intCast(h));
+        if ((self.anim == .opening or self.anim == .closing) and p > 0) self.requestFrame(surface);
         surface.commit();
+        pool.present(slot, &shm_pool.Region.whole);
+        self.draw_pending = false;
+    }
+
+    /// Ask for the frame callback that paces the next animation step.
+    fn requestFrame(self: *Overview, surface: *wl.Surface) void {
+        if (self.frame_cb) |cb| cb.destroy(); // a late one no longer matters
+        self.frame_cb = null;
+        const cb = surface.frame() catch return;
+        cb.setListener(*Overview, frameListener, self);
+        self.frame_cb = cb;
+        self.pacer.sent(nowMs());
+    }
+
+    fn frameListener(cb: *wl.Callback, event: wl.Callback.Event, self: *Overview) void {
+        switch (event) {
+            .done => {
+                cb.destroy();
+                if (self.frame_cb == cb) self.frame_cb = null;
+                self.pacer.done();
+            },
+        }
+    }
+
+    /// The compositor gave a buffer back: draw the frame that found both
+    /// busy (at rest; while animating the next step draws anyway).
+    fn bufferReleased(p: *anyopaque) void {
+        const self: *Overview = @ptrCast(@alignCast(p));
+        if (self.draw_pending and self.anim == .open) self.paint();
     }
 
     /// Straight copy of a cached thumb onto the surface at 1:1 (the buffer

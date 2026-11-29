@@ -14,6 +14,11 @@
 //!     frame then just dims and blits it. No looping animation: after the
 //!     220 ms open the loop sleeps until a card's own cadence (clock minute,
 //!     media second while playing) or input wakes it.
+//!   - Frames go through two reused wl_shm buffers (made on the first frame,
+//!     freed on close) instead of a new full-output memfd per frame; at
+//!     rest only the panel is repainted and damaged. The open and close
+//!     animations step on the compositor's frame callback (AnimPacer), not
+//!     on a 16 ms timer.
 //!   - The cards are separate instances from the desktop's, ticked only
 //!     while Glance is open; weather comes from the cache file the bar and
 //!     the desktop card share, so opening Glance doesn't refetch it.
@@ -37,6 +42,8 @@ const g = @import("glance.zig");
 const media_view = @import("glance_media_view.zig");
 const weather_view = @import("glance_weather_view.zig");
 const apps_view = @import("glance_apps_view.zig");
+const shm_pool = @import("shm_pool");
+const GlShm = shm_pool.WlBackend(wl);
 
 const BTN_LEFT: u32 = 0x110;
 const SETTINGS_CMD: [:0]const u8 = "exec perihelion-settings";
@@ -106,6 +113,15 @@ pub const Glance = struct {
     /// The Weather tab's pointer state and last layout (no data of its own).
     wx: weather_view.WeatherTab = .{},
     wx_pumped_ms: i64 = 0,
+    /// Two reused full-output buffers (the second only while the
+    /// compositor still holds the first); null while closed.
+    shm_backend: GlShm = undefined,
+    pool: ?shm_pool.Pool(GlShm) = null,
+    /// Both buffers were busy at the last frame: draw on release.
+    draw_pending: bool = false,
+    /// The frame callback of the last animation frame, and its pacing.
+    frame_cb: ?*wl.Callback = null,
+    pacer: shm_pool.AnimPacer = .{},
     panel_px: ?[]u32 = null,
     /// The panel's glass alone (the frosted wallpaper is per-pixel float
     /// work): rendered on open, resize and palette change, then copied
@@ -300,6 +316,12 @@ pub const Glance = struct {
         self.panel_px = null;
         if (self.panel_bg) |p| self.gpa.free(p);
         self.panel_bg = null;
+        if (self.frame_cb) |cb| cb.destroy();
+        self.frame_cb = null;
+        self.pacer.reset();
+        if (self.pool) |*pool| pool.deinit();
+        self.pool = null;
+        self.draw_pending = false;
         self.bg_valid = false;
         self.width = 0;
         self.height = 0;
@@ -376,7 +398,9 @@ pub const Glance = struct {
     /// or the earliest card cadence while open. Null while closed.
     pub fn deadline(self: *const Glance) ?i64 {
         if (self.surface == null) return null;
-        if (self.anim.animating()) return nowMs() + g.FRAME_MS;
+        // Animating: the next step comes with the frame callback; this is
+        // only the fallback for one that never arrives.
+        if (self.anim.animating()) return self.pacer.deadline(nowMs());
         if (!self.anim.takesInput()) return null;
         // Only the page on screen has a schedule.
         switch (self.tab) {
@@ -441,7 +465,10 @@ pub const Glance = struct {
     /// Every loop pass: animation, due card cadences, then at most one frame.
     pub fn tick(self: *Glance, now: i64) void {
         if (self.surface == null) return;
-        if (self.anim.animating()) {
+        // While animating, a frame is drawn only once the compositor showed
+        // the last one (or the fallback ran out).
+        const anim_wait = self.anim.animating() and !self.pacer.ready(now);
+        if (self.anim.animating() and !anim_wait) {
             if (self.anim.step(now) == .teardown) {
                 self.teardown();
                 return;
@@ -482,7 +509,7 @@ pub const Glance = struct {
             }
         }
         if (self.panel_dirty) self.frame_dirty = true;
-        if (self.frame_dirty) self.paintFrame();
+        if (self.frame_dirty and !anim_wait) self.paintFrame();
     }
 
     fn weatherCard(self: *const Glance) ?*widgets.WeatherWidget {
@@ -748,7 +775,9 @@ pub const Glance = struct {
     }
 
     /// One full-output frame: the dim, then the panel at the animation's
-    /// scale and opacity.
+    /// scale and opacity, into a reused buffer. The whole buffer is
+    /// repainted while the dim moves (animation, first frame) or when this
+    /// buffer missed more than panel changes; otherwise only the panel.
     fn paintFrame(self: *Glance) void {
         const surface = self.surface orelse return;
         if (self.width == 0 or self.height == 0) return;
@@ -756,53 +785,90 @@ pub const Glance = struct {
         const panel = self.panel_px orelse return;
         const w = self.width;
         const h = self.height;
-        const stride = w * 4;
-        const size: usize = @as(usize, stride) * h;
-        const fd = posix.memfd_create("perihelion-glance-frame", 0) catch |err| {
-            logging.err("glance: frame memfd: {}", .{err});
-            return;
-        };
-        defer _ = posix.system.close(fd);
-        switch (posix.errno(posix.system.ftruncate(fd, @intCast(size)))) {
-            .SUCCESS => {},
-            else => return,
+        if (self.pool == null) {
+            self.shm_backend = .{ .shm = self.shm };
+            self.pool = .init(&self.shm_backend, 2);
+            self.pool.?.setReleaseHook(self, bufferReleased);
         }
-        const data = posix.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0) catch |err| {
-            logging.err("glance: frame mmap: {}", .{err});
+        const pool = &self.pool.?;
+        const slot = (pool.acquire(w, h) catch |err| {
+            logging.err("glance: frame buffer: {}", .{err});
+            return;
+        }) orelse {
+            self.draw_pending = true; // frame_dirty stays set; drawn on release
             return;
         };
-        defer posix.munmap(data);
-        const pixels: []u32 = @as([*]u32, @ptrCast(@alignCast(data.ptr)))[0 .. size / 4];
 
         const p = self.anim.progress;
-        const dim_a: u32 = g.dimAlpha(p);
-        if (dim_a > 0) @memset(pixels, dim_a << 24); // premultiplied black
+        const dim: u32 = @as(u32, g.dimAlpha(p)) << 24; // premultiplied black
         const l = self.layout.panel;
-        composite(pixels, w, h, panel, @intCast(l.w), @intCast(l.h), l.x, l.y, p);
+        const panel_rect = shm_pool.Rect{ .x = l.x, .y = l.y, .w = l.w, .h = l.h };
+        const animating = self.anim.animating();
+        const whole = self.full_damage or animating or !slot.stale.within(panel_rect);
+        if (whole) {
+            @memset(slot.pixels, dim);
+        } else {
+            fillRect(slot.pixels, w, h, l, dim);
+        }
+        composite(slot.pixels, w, h, panel, @intCast(l.w), @intCast(l.h), l.x, l.y, p);
 
-        const pool = self.shm.createPool(fd, @intCast(size)) catch |err| {
-            logging.err("glance: createPool: {}", .{err});
-            return;
-        };
-        defer pool.destroy();
-        const buffer = pool.createBuffer(0, @intCast(w), @intCast(h), @intCast(stride), .argb8888) catch |err| {
-            logging.err("glance: createBuffer: {}", .{err});
-            return;
-        };
-        defer buffer.destroy();
-        surface.attach(buffer, 0, 0);
-        // The dim only changes while animating (and on the first frame):
-        // otherwise just the panel changed.
-        if (self.full_damage or self.anim.animating()) {
+        surface.attach(GlShm.wlBuffer(slot), 0, 0);
+        var damage = shm_pool.Region.whole;
+        if (whole) {
             surface.damageBuffer(0, 0, @intCast(w), @intCast(h));
         } else {
+            damage = shm_pool.Region.empty;
+            damage.add(panel_rect);
             surface.damageBuffer(l.x, l.y, l.w, l.h);
         }
+        // Paced by the frame callback, except a still invisible frame (the
+        // first, at progress 0): a compositor owes no callback for it.
+        if (animating and p > 0) self.requestFrame(surface);
         surface.commit();
+        pool.present(slot, &damage);
         self.frame_dirty = false;
         self.full_damage = false;
+        self.draw_pending = false;
+    }
+
+    /// Ask for the frame callback that paces the next animation step.
+    fn requestFrame(self: *Glance, surface: *wl.Surface) void {
+        if (self.frame_cb) |cb| cb.destroy(); // a late one no longer matters
+        self.frame_cb = null;
+        const cb = surface.frame() catch return;
+        cb.setListener(*Glance, frameListener, self);
+        self.frame_cb = cb;
+        self.pacer.sent(nowMs());
+    }
+
+    fn frameListener(cb: *wl.Callback, event: wl.Callback.Event, self: *Glance) void {
+        switch (event) {
+            .done => {
+                cb.destroy();
+                if (self.frame_cb == cb) self.frame_cb = null;
+                self.pacer.done();
+            },
+        }
+    }
+
+    /// The compositor gave a buffer back: a frame that found both busy is
+    /// drawn on the next loop pass.
+    fn bufferReleased(p: *anyopaque) void {
+        const self: *Glance = @ptrCast(@alignCast(p));
+        if (self.draw_pending) self.frame_dirty = true;
     }
 };
+
+/// Fills `r` (clipped to the w x h buffer) with `color`.
+fn fillRect(px: []u32, w: u32, h: u32, r: g.Rect, color: u32) void {
+    const x0: usize = @intCast(std.math.clamp(r.x, 0, @as(i32, @intCast(w))));
+    const x1: usize = @intCast(std.math.clamp(r.x + r.w, 0, @as(i32, @intCast(w))));
+    const y0: usize = @intCast(std.math.clamp(r.y, 0, @as(i32, @intCast(h))));
+    const y1: usize = @intCast(std.math.clamp(r.y + r.h, 0, @as(i32, @intCast(h))));
+    if (x1 <= x0) return;
+    var y = y0;
+    while (y < y1) : (y += 1) @memset(px[y * w + x0 .. y * w + x1], color);
+}
 
 fn toRect(r: g.Rect) widgets.Rect {
     return .{ .x = r.x, .y = r.y, .w = @intCast(@max(r.w, 0)), .h = @intCast(@max(r.h, 0)) };
