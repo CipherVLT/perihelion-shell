@@ -4523,6 +4523,17 @@ fn volumeWatched(dock: bool) bool {
     return !dock;
 }
 
+/// The 5 s volume timer's slot in the poll set. While `pactl subscribe`
+/// runs it reports every change and each event already re-reads the level,
+/// so the timer is left out: polling anyway cost a 7-process `sh -c pactl
+/// ... | grep | head | tr; pactl ... | grep` run every 5 s (~5,000 an hour)
+/// for nothing. The timer keeps counting meanwhile, so when the feed dies
+/// it is readable at once and the level is re-read right away.
+fn volumePollFd(dock: bool, sub_fd: posix.fd_t, timer_fd: posix.fd_t) posix.fd_t {
+    if (!volumeWatched(dock) or sub_fd >= 0) return -1;
+    return timer_fd;
+}
+
 /// Starts the long-lived `pactl subscribe` feed (see vol_sub_fd). No-op
 /// while one runs. Same fork/exec pipe plumbing as the list fetch, minus
 /// the output handling — events are drained and discarded, they only exist
@@ -6785,7 +6796,7 @@ fn realMain() !void {
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // weather.pending_fd, refreshed below
         .{ .fd = pacman_timer_fd, .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // pacman_updates.pending_fd
-        .{ .fd = if (volumeWatched(dock_mode)) volume_timer_fd else -1, .events = posix.POLL.IN, .revents = 0 },
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // volume_timer_fd, only while no subscribe feed (volumePollFd)
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // volume.pending_fd
         .{ .fd = mpris_timer_fd, .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // mpris.pending_fd
@@ -6828,6 +6839,7 @@ fn realMain() !void {
         _ = display.flush();
         poll_fds[4].fd = weather.cmd.pending_fd; // changes across fetch cycles
         poll_fds[6].fd = pacman_updates.pending_fd;
+        poll_fds[7].fd = volumePollFd(dock_mode, vol_sub_fd, volume_timer_fd);
         poll_fds[8].fd = volume.pending_fd;
         poll_fds[10].fd = mpris.pending_fd;
         poll_fds[12].fd = tray.pollFd(); // -1 if the tray failed to set up; poll() ignores it
@@ -13637,6 +13649,13 @@ test "volume list parses pactl" {
     // Master only: single row, still openable.
     try t.expectEqual(@as(usize, 1), parseVolumeList("Volume: mono: 10 /  0% / -inf dB\nMute: yes\n", &out2));
     try t.expect(out2[0].muted);
+}
+
+test "volume: the 5 s poll runs only while no pactl subscribe feed is alive" {
+    const t = std.testing;
+    try t.expectEqual(@as(posix.fd_t, 9), volumePollFd(false, -1, 9)); // no feed: poll
+    try t.expectEqual(@as(posix.fd_t, -1), volumePollFd(false, 5, 9)); // feed alive: events only
+    try t.expectEqual(@as(posix.fd_t, -1), volumePollFd(true, -1, 9)); // the dock never polls
 }
 
 test "only the top bar watches the volume; the dock does not" {
