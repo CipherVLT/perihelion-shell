@@ -6777,7 +6777,8 @@ fn realMain() !void {
         closeCava();
         closeVolumeSubscribe();
     }
-    if (cavaWanted()) startCavaFetch();
+    // cava starts with the first mpris fetch that finds a player Playing
+    // (cavaUpdate), not at startup.
     initBacklight();
     initNotifications();
     router_bars_for_cc = bars[0..bar_count];
@@ -6922,19 +6923,11 @@ fn realMain() !void {
             } else {
                 vol_sub_dead_since = 0;
             }
-            // A dead/vacant cava visualizer is retried on a slow timer rather
-            // than wedged: cava can exit on its own (audio sink dropped) and
-            // the initial spawn above can race the pulseaudio socket appearing.
-            // A running daemon the config no longer wants (module removed and
-            // background mode changed away) is stopped here instead.
-            if (!cavaWanted()) {
-                if (cava_state.pending_fd >= 0) closeCava();
-            } else if (cava_state.pending_fd < 0 and
-                (second_count - cava_state.dead_since_tick) >= CAVA_RESPAWN_SECONDS)
-            {
-                cava_state.dead_since_tick = second_count;
-                startCavaFetch();
-            }
+            // cava runs only while something draws with it and a player
+            // played in the last CAVA_IDLE_STOP_SECONDS; a dead one is
+            // retried on a slow timer (it can exit on its own when the audio
+            // sink drops, or race the pulseaudio socket appearing).
+            if (cavaUpdate(second_count)) drawAllBars(bars[0..bar_count]);
             // Mixer panel refresh: levels drift (other mixers, keys, streams
             // coming and going), so re-list while any panel is open. A wedged
             // fetch (PipeWire down mid-run) is abandoned past ~5s.
@@ -7049,6 +7042,8 @@ fn realMain() !void {
             if (mpris.onReadable()) {
                 _ = posix.system.close(mpris.pending_fd);
                 mpris.pending_fd = -1;
+                if (mprisAnyPlaying(mpris.text())) cava_last_playing_tick = second_count;
+                _ = cavaUpdate(second_count);
                 drawAllBars(bars[0..bar_count]);
             }
         }
@@ -7643,7 +7638,7 @@ const CavaState = struct {
     bars: [CAVA_BARS]u32 = @as([CAVA_BARS]u32, @splat(0)),
     bar_count: usize = CAVA_BARS,
     has_data: bool = false,
-    dead_since_tick: i64 = std.math.minInt(i64),
+    dead_since_tick: i64 = CAVA_NEVER,
     /// The values last drawn, when, and whether newer ones wait for the
     /// next CAVA_MIN_FRAME_MS slot (cavaGate).
     drawn: [CAVA_BARS]u32 = @as([CAVA_BARS]u32, @splat(0)),
@@ -7684,9 +7679,74 @@ fn closeCava() void {
     cava_state.pid = -1;
 }
 
-/// Whether the cava daemon should be running: the right-group module wants
-/// it, or the background mode paints with it. Checked at startup, on the
-/// 1Hz respawn tick, and to stop a daemon the config no longer needs.
+/// A tick long past, so `now - CAVA_NEVER` never overflows and always reads
+/// as "long enough ago".
+const CAVA_NEVER: i64 = std.math.minInt(i64) / 4;
+
+/// Seconds without any MPRIS player Playing before cava is stopped. cava
+/// sleeps its own main loop in silence (sleep_timer), but its capture and
+/// PulseAudio threads keep reading the monitor at 44.1 kHz (~175 wakeups/s,
+/// 12.5 MB RSS on the real session), so only stopping it saves that.
+const CAVA_IDLE_STOP_SECONDS: i64 = 10;
+
+/// The 1 Hz tick of the last mpris fetch that found a player Playing.
+var cava_last_playing_tick: i64 = CAVA_NEVER;
+
+/// Whether cava should be running: something draws with it and a player
+/// played within the last CAVA_IDLE_STOP_SECONDS.
+fn cavaShouldRun(wanted: bool, now_tick: i64, last_playing_tick: i64) bool {
+    return wanted and now_tick - last_playing_tick < CAVA_IDLE_STOP_SECONDS;
+}
+
+/// Whether the mpris fetch output (MPRIS_SCRIPT) says any player is
+/// Playing: the player shown is ("PLAYER|Playing|..."), or a third line
+/// "playing" says another one is.
+fn mprisAnyPlaying(raw: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, raw, '\n');
+    const first = lines.next() orelse return false;
+    if (std.mem.indexOfScalar(u8, first, '|')) |sep| {
+        if (std.mem.startsWith(u8, first[sep + 1 ..], "Playing|")) return true;
+    }
+    _ = lines.next(); // POSITION|LENGTH
+    const third = lines.next() orelse return false;
+    return std.mem.eql(u8, std.mem.trim(u8, third, " \t\r"), "playing");
+}
+
+/// Stops cava and forgets its frame, so every cava drawing (left/right
+/// wave, background wash: all gated on has_data) draws nothing until the
+/// next real frame. A later start is not held back by the respawn wait.
+/// Returns whether anything visible changed.
+fn cavaIdleStop() bool {
+    const was_shown = cava_state.has_data;
+    closeCava();
+    cava_state.bars = @splat(0);
+    cava_state.drawn = @splat(0);
+    cava_state.has_data = false;
+    cava_state.pending = false;
+    cava_state.dead_since_tick = CAVA_NEVER;
+    return was_shown;
+}
+
+/// Starts or stops cava for the state now (1 Hz tick, and right after an
+/// mpris fetch so playback starts it without waiting for the tick). At most
+/// one cava: startCavaFetch is a no-op while one runs. A cava that died on
+/// its own is restarted no sooner than CAVA_RESPAWN_SECONDS later. Returns
+/// whether the bar needs a redraw.
+fn cavaUpdate(now_tick: i64) bool {
+    if (!cavaShouldRun(cavaWanted(), now_tick, cava_last_playing_tick)) {
+        if (cava_state.pending_fd >= 0 or cava_state.has_data) return cavaIdleStop();
+        return false;
+    }
+    if (cava_state.pending_fd < 0 and now_tick - cava_state.dead_since_tick >= CAVA_RESPAWN_SECONDS) {
+        cava_state.dead_since_tick = now_tick;
+        startCavaFetch();
+    }
+    return false;
+}
+
+/// Whether the cava daemon is needed at all: the right-group module wants
+/// it, or the background mode paints with it. cavaUpdate adds "and a player
+/// is playing" on top.
 fn cavaWanted() bool {
     if (findRightEntry(.cava) != null) return true;
     // Perihelion: cava may also sit in the left group (a waveform beside mpris).
@@ -8454,7 +8514,10 @@ fn startVolumeFetch(cmd: *PolledCommand) void {
 // Firefox-family browsers leave a stale "Stopped" MPRIS entry with the last
 // tab's title lingering after the tab closes.
 // No output at all if every visible player is Stopped/none exist — same
-// as the real module in that case.
+// as the real module in that case. When the player shown is not Playing, a
+// third line "playing" says another player is (one `playerctl -a status`,
+// only then), so the cava idle-stop (cavaUpdate) never stops the equalizer
+// during playback just because a paused player is listed first.
 const MPRIS_SCRIPT =
     \\for p in $(playerctl -l 2>/dev/null); do
     \\  out=$(playerctl -p "$p" metadata --format "{{status}}|{{artist}} - {{title}}" 2>/dev/null) || continue
@@ -8462,6 +8525,7 @@ const MPRIS_SCRIPT =
     \\  pos=$(playerctl -p "$p" position 2>/dev/null) || pos=""
     \\  len=$(playerctl -p "$p" metadata mpris:length 2>/dev/null) || len=""
     \\  printf '%s|%s\n%s|%s' "$p" "$out" "$pos" "$len"
+    \\  case "$out" in Playing\|*) ;; *) case "$(playerctl -a status 2>/dev/null)" in *Playing*) printf '\nplaying';; esac;; esac
     \\  break
     \\done
 ;
@@ -12792,7 +12856,8 @@ fn paintFrame(bar: *Bar, pixels: [*]u32) void {
         bar.mpris_frac = null;
         if (std.mem.indexOfScalar(u8, status_and_track, '\n')) |nl| {
             track_part = status_and_track[0..nl];
-            const numline = std.mem.trim(u8, status_and_track[nl + 1 ..], " \t\r\n");
+            const rest = status_and_track[nl + 1 ..];
+            const numline = std.mem.trim(u8, rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len], " \t\r\n");
             if (std.mem.indexOfScalar(u8, numline, '|')) |pp| {
                 const pos_us = parseMprisPos(numline[0..pp]);
                 const len = std.fmt.parseInt(i64, numline[pp + 1 ..], 10) catch -1;
@@ -13156,6 +13221,108 @@ test "cava: redraw only on changed values, at most every 33 ms" {
     try t.expect(st.pending); // the drop to zero still waits to be drawn
     try t.expect(cavaGate(&st, 1100));
     try t.expect(!cavaGate(&st, 5000)); // then silence: nothing more
+}
+
+/// Runs MPRIS_SCRIPT with a stand-in `playerctl` shell function (players
+/// from $PL, each one's status from $ST_<name>) and returns its output.
+fn testRunMprisScript(env: [*:null]const ?[*:0]const u8, out: []u8) ![]const u8 {
+    const fake =
+        \\playerctl() {
+        \\  case "$1" in
+        \\  -l) for q in $PL; do echo "$q"; done ;;
+        \\  -a) for q in $PL; do eval "echo \$ST_$q"; done ;;
+        \\  -p) p=$2; shift 2
+        \\      case "$1" in
+        \\      metadata) if [ "$2" = --format ]; then eval "printf '%s|A - T\n' \"\$ST_$p\""; else echo 200000000; fi ;;
+        \\      position) echo 1.5 ;;
+        \\      esac ;;
+        \\  esac
+        \\}
+        \\
+    ;
+    const script = fake ++ MPRIS_SCRIPT;
+    var argv = [_:null]?[*:0]const u8{ "sh", "-c", script, null };
+    var fds: [2]posix.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.pipe(&fds));
+    const pid = spawn.forkChild(.owned);
+    if (pid == 0) {
+        _ = std.c.dup2(fds[1], 1);
+        _ = posix.system.close(fds[0]);
+        _ = posix.system.close(fds[1]);
+        _ = std.c.execve("/bin/sh", &argv, env);
+        std.c._exit(127);
+    }
+    _ = posix.system.close(fds[1]);
+    defer _ = posix.system.close(fds[0]);
+    var len: usize = 0;
+    while (len < out.len) {
+        const n = try posix.read(fds[0], out[len..]);
+        if (n == 0) break;
+        len += n;
+    }
+    _ = std.c.waitpid(pid, null, 0);
+    return out[0..len];
+}
+
+test "cava idle-stop: any MPRIS player Playing keeps it, 10 s of none stops it" {
+    const t = std.testing;
+    // What the bar sees from the mpris fetch.
+    try t.expect(mprisAnyPlaying("spotify|Playing|A - T\n1.5|200000000"));
+    try t.expect(!mprisAnyPlaying("spotify|Paused|A - T\n1.5|200000000"));
+    try t.expect(mprisAnyPlaying("spotify|Paused|A - T\n1.5|200000000\nplaying"));
+    try t.expect(!mprisAnyPlaying(""));
+    try t.expect(!mprisAnyPlaying("x|Playing")); // a status needs its track field
+    try t.expect(!mprisAnyPlaying("odd|Paused|Playing| - title\n|")); // "Playing" inside the title
+
+    // The real script, with a stand-in playerctl.
+    var out: [256]u8 = undefined;
+    var paused_then_playing = [_:null]?[*:0]const u8{ "PL=a b", "ST_a=Paused", "ST_b=Playing", "PATH=/usr/bin:/bin", null };
+    const mixed = try testRunMprisScript(&paused_then_playing, &out);
+    try t.expectEqualStrings("a|Paused|A - T\n1.5|200000000\nplaying", mixed);
+    try t.expect(mprisAnyPlaying(mixed));
+    var playing = [_:null]?[*:0]const u8{ "PL=a", "ST_a=Playing", "PATH=/usr/bin:/bin", null };
+    try t.expectEqualStrings("a|Playing|A - T\n1.5|200000000", try testRunMprisScript(&playing, &out));
+    var paused = [_:null]?[*:0]const u8{ "PL=a b", "ST_a=Paused", "ST_b=Stopped", "PATH=/usr/bin:/bin", null };
+    try t.expect(!mprisAnyPlaying(try testRunMprisScript(&paused, &out)));
+    var stopped = [_:null]?[*:0]const u8{ "PL=a", "ST_a=Stopped", "PATH=/usr/bin:/bin", null };
+    try t.expectEqualStrings("", try testRunMprisScript(&stopped, &out));
+
+    // The rule: only while wanted, and until 10 s after the last Playing.
+    try t.expect(cavaShouldRun(true, 100, 100));
+    try t.expect(cavaShouldRun(true, 109, 100));
+    try t.expect(!cavaShouldRun(true, 110, 100));
+    try t.expect(!cavaShouldRun(false, 100, 100));
+    try t.expect(!cavaShouldRun(true, 0, CAVA_NEVER)); // a fresh bar: not until playback
+
+    // Stopping a running cava: the child is ended and reaped (no orphan),
+    // and the frame is forgotten so nothing is drawn.
+    const saved = cava_state;
+    defer cava_state = saved;
+    const saved_tick = cava_last_playing_tick;
+    defer cava_last_playing_tick = saved_tick;
+    var fds: [2]posix.fd_t = undefined;
+    try t.expectEqual(@as(c_int, 0), std.c.pipe(&fds));
+    const pid = spawn.forkChild(.owned);
+    if (pid == 0) {
+        var argv = [_:null]?[*:0]const u8{ "sleep", "30", null };
+        _ = std.c.execve("/bin/sleep", &argv, std.c.environ);
+        _ = std.c.execve("/usr/bin/sleep", &argv, std.c.environ);
+        std.c._exit(127);
+    }
+    _ = posix.system.close(fds[1]);
+    cava_state = .{ .pending_fd = fds[0], .pid = pid, .has_data = true, .dead_since_tick = 50 };
+    cava_state.bars[3] = 700;
+    cava_state.drawn[3] = 700;
+    cava_last_playing_tick = 40;
+    try t.expect(cavaUpdate(50)); // 10 s since the last Playing: stopped, redraw
+    try t.expectEqual(@as(posix.fd_t, -1), cava_state.pending_fd);
+    try t.expectEqual(@as(c_int, -1), cava_state.pid);
+    try t.expect(!cava_state.has_data);
+    try t.expectEqual(@as(u32, 0), cava_state.bars[3]);
+    try t.expectEqual(@as(c_int, -1), std.c.waitpid(pid, null, std.c.W.NOHANG)); // already reaped
+    try t.expect(!cavaUpdate(51)); // stays stopped, nothing more to redraw
+    // A restart after playback resumes is not held back by the respawn wait.
+    try t.expect(52 - cava_state.dead_since_tick >= CAVA_RESPAWN_SECONDS);
 }
 
 test "cava.conf: an untouched old default upgrades to exactly the new one; edited files stay" {
