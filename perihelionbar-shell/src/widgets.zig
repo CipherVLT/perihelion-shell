@@ -2185,8 +2185,10 @@ pub const NetworkWidget = struct {
 pub const UserWidget = struct {
     svc: usvc.Service = .{},
     logo: Logo = .pending,
-    /// The decoded logo (USER_LOGO_SRC square, ARGB), owned (c_allocator).
+    /// The decoded logo (USER_LOGO_SRC square, ARGB), owned by logo_gpa
+    /// and freed by freeLogo() (Widget.release(), so a Glance close frees it).
     logo_px: ?[]u32 = null,
+    logo_gpa: std.mem.Allocator = std.heap.c_allocator,
     logo_w: u32 = 0,
     logo_h: u32 = 0,
     glyph: u32 = 0,
@@ -2214,7 +2216,7 @@ pub const UserWidget = struct {
             var pb: [512]u8 = undefined;
             if (icontheme.resolveIconPath(name, pb[0 .. pb.len - 1])) |p| {
                 pb[p.len] = 0;
-                if (icontheme.decodeIcon(std.heap.c_allocator, pb[0..p.len :0], USER_LOGO_SRC)) |d| {
+                if (icontheme.decodeIcon(self.logo_gpa, pb[0..p.len :0], USER_LOGO_SRC)) |d| {
                     self.logo_px = d.pixels;
                     self.logo_w = d.width;
                     self.logo_h = d.height;
@@ -2230,6 +2232,16 @@ pub const UserWidget = struct {
             self.glyph = cp;
             self.logo = .glyph;
         }
+    }
+
+    /// Frees the decoded logo. Glance makes a new User card on every open
+    /// and destroys it on close: without this each open left the 64 KB
+    /// logo (128 x 128 ARGB) behind, measured as +1.3 MB per 20 Glance
+    /// cycles that never levelled off (headless, supplementary).
+    pub fn freeLogo(self: *UserWidget) void {
+        if (self.logo_px) |px| self.logo_gpa.free(px);
+        self.logo_px = null;
+        if (self.logo == .image) self.logo = .pending;
     }
 
     pub fn paint(self: *const UserWidget, c: Canvas, r: Rect) void {
@@ -4300,6 +4312,17 @@ test "card: any small or even size paints without tripping the corner maths" {
     @memset(&buf, 0);
     c.card(.{ .x = 0, .y = 0, .w = 4, .h = 4 }, 0xFFFFFFFF, 0xFF000000);
     try t.expect(buf[1 * 32 + 1] != 0);
+}
+
+test "release frees the User card's decoded logo (a Glance close)" {
+    const t = std.testing;
+    var w: Widget = .{ .user = .{} };
+    w.user.logo_gpa = t.allocator; // the test allocator fails the test on a leak
+    w.user.logo_px = try t.allocator.alloc(u32, USER_LOGO_SRC * USER_LOGO_SRC);
+    w.user.logo = .image;
+    w.release();
+    try t.expectEqual(@as(?[]u32, null), w.user.logo_px);
+    w.release(); // twice is harmless
 }
 
 test "glyphAdvance: letters keep their advance, icons cover their ink" {
@@ -6648,10 +6671,15 @@ pub const Widget = union(WidgetId) {
         };
     }
 
-    /// Drops an in-flight fetch's pipe before the widget is freed (Glance
-    /// frees its cards on close). The child finishes on its own and the
-    /// host's waitpid sweep reaps it.
+    /// Frees what a card owns before the widget itself is freed (Glance
+    /// frees its cards on close): heap it holds, and an in-flight fetch's
+    /// pipe (the child finishes on its own and the host's waitpid sweep
+    /// reaps it).
     pub fn release(self: *Widget) void {
+        switch (self.*) {
+            .user => |*u| u.freeLogo(),
+            else => {},
+        }
         const f: ?*Fetcher = switch (self.*) {
             .weather => |*w| &w.fetch,
             .system => |*s| &s.fetch,
