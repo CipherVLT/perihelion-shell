@@ -2209,6 +2209,13 @@ pub const UserWidget = struct {
     }
 
     /// Once, off the paint path: the os-release LOGO icon, decoded.
+    ///
+    /// The first image decode in the process starts gdk-pixbuf's glycin
+    /// loader (a gly-hdl-loader thread, its pipes and a socket, released
+    /// when idle). Its threads leave glibc per-thread arenas behind: on the
+    /// real session the first Glance open grows the shell's anon mmaps by
+    /// ~5.8 MB (7 new arenas, heap flat) and the next opens by ~0.2 MB.
+    /// One-time setup reused afterwards, not a leak (phfirst.sh, 2026-11-29).
     fn loadLogo(self: *UserWidget) void {
         self.logo = .letter;
         const name = self.svc.logo.slice();
