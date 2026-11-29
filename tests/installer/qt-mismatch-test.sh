@@ -55,7 +55,7 @@ out_has() { grep -qF -- "$1" "${t}/out"; }
 echo "## Arch: mismatch -> the plain-words warning with the pacman/AUR fix"
 echo "6.12.1 (built against 6.12.0)" > "${t}/qt"
 installer arch
-check out_has "Quickshell was built for Qt 6.12.0, your system has Qt 6.12.1; the app drawer may crash. Run sudo pacman -Syu; if it persists, wait for the repo rebuild or rebuild quickshell from the AUR (paru -S quickshell-git --rebuild)."
+check out_has 'Quickshell was built for Qt 6.12.0, your system has Qt 6.12.1; the app drawer may crash. Run sudo pacman -Syu; if it persists, wait for the repo rebuild or rebuild quickshell against your Qt (docs/install/arch.md, "Quickshell built for another Qt"). QS_DISABLE_CRASH_HANDLER=1 only hides the crash dialog; it does not fix the crash.'
 check out_has "WARNINGS=1"
 
 echo "## Fedora and PikaOS: the same warning, their own package manager"

@@ -147,7 +147,42 @@ Problems seen in testing:
 - **pacman: 404 for a package** (for example `vulkan-intel` on CachyOS with a stale database): see [When a mirror answers 404](#when-a-mirror-answers-404).
 - **Nothing starts after logging in**: you picked the stock Mango session and have no `~/.config/mango`. Log in with **Perihelion (MangoWM)** once; it writes the config.
 - **"a question needs a terminal"**: the installer was piped without a keyboard (for example over a non-interactive SSH session). Add `--yes` after `bash -s --`.
-- **"Quickshell has crashed, likely due to a Qt version mismatch. Runtime Qt version 6.12.1, buildtime Qt version 6.12.0."** Only the app drawer (Super+A) uses Quickshell. The bar, dock and cards keep running. Qt was updated before your repository rebuilt Quickshell for it, and Quickshell must run on the exact Qt it was built with. `quickshell -V -v` shows both versions (`Qt: 6.12.1 (built against 6.12.0)`), and the installer's report warns about it. Fix: run `sudo pacman -Syu`. If it persists, wait for the repo rebuild, or rebuild Quickshell from the AUR (`paru -S quickshell-git --rebuild`). The app drawer no longer leaves the crash dialog on the desktop. The crash is logged to the session log above instead, and Super+A tries again.
+- **"Quickshell has crashed, likely due to a Qt version mismatch. Runtime Qt version 6.12.1, buildtime Qt version 6.12.0."** Only the app drawer (Super+A) uses Quickshell; the bar, dock and cards keep running. See [Quickshell built for another Qt](#quickshell-built-for-another-qt).
 - **Small dots along the focused window's border, or rough window corners** (seen with NVIDIA's proprietary driver): SceneFX, which draws Mango's rounded corners, mis-renders rounded borders on some NVIDIA setups ([wlrfx/scenefx#233](https://github.com/wlrfx/scenefx/issues/233), no fixed release yet). A smaller radius makes them go away; 0 (square, Perihelion's default) always does. Set **Corner radius** in Perihelion Settings → Mango → Decoration, or `border_radius=` in `~/.config/mango/cfg/appearance.conf`. To try a value without saving it: `mmsg dispatch setoption,border_radius,4`. Configs from before the default changed keep their radius; the installer's report mentions it on NVIDIA.
 - **A Control Center row is dim**: its service is off. The installer's report names it, for example `sudo systemctl enable --now bluetooth.service`.
 - **Super+E does nothing**: Strata (from the AUR) isn't installed. Install it with your AUR helper, or bind another file manager in `~/.config/mango/cfg/keybinds.conf`.
+
+### Quickshell built for another Qt
+
+Quickshell uses Qt's private API, so it has to run on the exact Qt it was built with, down to the patch release. When Qt is updated before your repository rebuilds Quickshell, `quickshell -V -v` prints both versions, for example `Qt: 6.12.1 (built against 6.12.0)`, and the installer's report warns about it. Check where you stand:
+
+```sh
+quickshell -V -v | grep '^Qt:'
+pacman -Qi quickshell qt6-base qt6-declarative | grep -E '^(Name|Version|Repository|Build Date)'
+sudo pacman -Sy && pacman -Si quickshell | grep -E '^(Repository|Version|Build Date)'
+```
+
+A repository build of quickshell made after the Qt you have installed (compare its Build Date with `qt6-declarative`'s) is built for that Qt.
+
+**(a) Wait for the repository rebuild.** Run `sudo pacman -Syu` now and then. Once `pacman -Si quickshell` shows a newer pkgrel (or Build Date) than the installed one, the update brings a Quickshell built for your Qt. Until then the drawer may crash.
+
+**(b) Rebuild quickshell yourself against the installed Qt** (recommended while the rebuild is missing). This builds the same Quickshell release from Arch's own PKGBUILD, nothing newer:
+
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://gitlab.archlinux.org/archlinux/packaging/packages/quickshell.git
+cd quickshell
+# A pkgrel above the repo's 0.3.2-1 / 0.3.2-1.1 and below any rebuild
+# (0.3.2-1.2, 0.3.2-2): pacman keeps this build until the repo has a newer
+# one, then replaces it on its own. Check: vercmp 0.3.2-1.1.1 0.3.2-1.1 -> 1
+sed -i 's/^pkgrel=.*/pkgrel=1.1.1/' PKGBUILD
+makepkg -si --syncdeps   # installs makedepends: cli11 cmake ninja qt6-shadertools spirv-tools vulkan-headers wayland-protocols
+quickshell -V -v | grep '^Qt:'   # must read "Qt: 6.12.1" with no "built against"
+appdrawer restart
+```
+
+Adjust the pkgrel when the repo's version differs from 0.3.2-1.1 (pick one that `vercmp` puts above the installed version and below the next rebuild). There is no need for `IgnorePkg`: that would also keep the real rebuild out. After the next Qt update, check `quickshell -V -v` again and repeat if the repo is behind once more. Building `quickshell-git` from the AUR also works, but it is a different (development) version that replaces the package.
+
+**(c) `QS_DISABLE_CRASH_HANDLER=1` only hides the crash dialog.** It does not fix the crash: Quickshell still dies, the drawer is gone until the next Super+A, and it can crash again. Perihelion's `appdrawer` already starts Quickshell this way and writes each crash to the session log (`~/.config/perihelionbar-config/logs/perihelion-session-start/trace.log`) instead of a dialog.
+
+Recommended: (b) while `pacman -Si quickshell` still shows a build older than your Qt, (a) as soon as the rebuild is there. (c) is not a fix.

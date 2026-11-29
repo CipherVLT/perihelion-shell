@@ -142,7 +142,7 @@ check_quickshell_qt() {
     case ${DISTRO_FAMILY:-arch} in
         fedora) fix="Run sudo dnf upgrade --refresh; if it persists, wait for the repo rebuild of quickshell." ;;
         pikaos) fix="Run sudo apt update && sudo apt full-upgrade; if it persists, wait for the repo rebuild of quickshell." ;;
-        *) fix="Run sudo pacman -Syu; if it persists, wait for the repo rebuild or rebuild quickshell from the AUR (paru -S quickshell-git --rebuild)." ;;
+        *) fix="Run sudo pacman -Syu; if it persists, wait for the repo rebuild or rebuild quickshell against your Qt (docs/install/arch.md, \"Quickshell built for another Qt\"). QS_DISABLE_CRASH_HANDLER=1 only hides the crash dialog; it does not fix the crash." ;;
     esac
     warn "Quickshell was built for Qt ${built}, your system has Qt ${runtime}; the app drawer may crash. ${fix}"
 }
