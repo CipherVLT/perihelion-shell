@@ -7748,10 +7748,13 @@ fn cavaUpdate(now_tick: i64) bool {
 /// it, or the background mode paints with it. cavaUpdate adds "and a player
 /// is playing" on top.
 fn cavaWanted() bool {
-    if (findRightEntry(.cava) != null) return true;
+    // An entry switched off in Settings stays in the list with enabled =
+    // false; the right group draws nothing for it, so it must not run cava.
     // Perihelion: cava may also sit in the left group (a waveform beside mpris).
-    for (current_config.modules.left) |e| {
-        if (e.kind == .cava and e.enabled) return true;
+    for ([_][]const ModuleEntry{ current_config.modules.left, current_config.modules.right }) |group| {
+        for (group) |e| {
+            if (e.kind == .cava and e.enabled) return true;
+        }
     }
     return std.mem.eql(u8, current_config.appearance.bg_mode, BG_MODE_CAVA);
 }
@@ -13323,6 +13326,26 @@ test "cava idle-stop: any MPRIS player Playing keeps it, 10 s of none stops it" 
     try t.expect(!cavaUpdate(51)); // stays stopped, nothing more to redraw
     // A restart after playback resumes is not held back by the respawn wait.
     try t.expect(52 - cava_state.dead_since_tick >= CAVA_RESPAWN_SECONDS);
+}
+
+test "cava is wanted only by an enabled entry or the cava background" {
+    const t = std.testing;
+    const saved_cfg = current_config;
+    defer current_config = saved_cfg;
+    current_config.appearance.bg_mode = "none";
+    const off = [_]ModuleEntry{.{ .kind = .cava, .enabled = false }};
+    const on = [_]ModuleEntry{.{ .kind = .cava, .enabled = true }};
+    current_config.modules.left = &off;
+    current_config.modules.right = &off;
+    try t.expect(!cavaWanted()); // switched off on both sides (the real config that ran cava)
+    current_config.modules.right = &on;
+    try t.expect(cavaWanted());
+    current_config.modules.right = &off;
+    current_config.modules.left = &on;
+    try t.expect(cavaWanted());
+    current_config.modules.left = &off;
+    current_config.appearance.bg_mode = BG_MODE_CAVA;
+    try t.expect(cavaWanted());
 }
 
 test "cava.conf: an untouched old default upgrades to exactly the new one; edited files stay" {
