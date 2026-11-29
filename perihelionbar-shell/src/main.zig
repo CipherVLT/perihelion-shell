@@ -2987,5 +2987,17 @@ pub fn main(init: std.process.Init.Minimal) !void {
             host.needs_repaint = false;
             paintAllDesktops(&host);
         }
+
+        // A desktop's second full-output buffer (14 MB at 2560x1440) is
+        // only needed while the compositor still holds the first at paint
+        // time; once it has sat unused for a while it is dropped, the
+        // buffer on screen stays (shm_pool.Pool.trimIdle). No timer of its
+        // own: checked whenever the loop wakes anyway.
+        for (host.desktops[0..host.desktop_count]) |*dd| {
+            if (dd.pool) |*pool| {
+                const n = pool.trimIdle(now2);
+                if (n > 0) logging.step("desktop: dropped {d} idle spare buffer(s) ({d}x{d}, {d} left); next spare after {d} s idle", .{ n, dd.width, dd.height, pool.stats.live(), @divTrunc(pool.trim_after_ms, 1000) });
+            }
+        }
     }
 }

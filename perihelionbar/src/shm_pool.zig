@@ -21,6 +21,10 @@ const std = @import("std");
 const posix = std.posix;
 
 pub const MAX_SLOTS: usize = 3;
+/// Pool.trimIdle: a spare buffer unused this long is dropped; each time the
+/// pool has to make one again the wait doubles, up to TRIM_AFTER_MAX_MS.
+pub const TRIM_AFTER_MS: i64 = 10_000;
+pub const TRIM_AFTER_MAX_MS: i64 = 300_000;
 
 pub const Rect = struct {
     x: i32,
@@ -188,6 +192,14 @@ pub const Slot = struct {
     /// owner that found every slot busy can draw the frame it skipped.
     owner: ?*anyopaque = null,
     on_release: ?*const fn (*anyopaque) void = null,
+    /// For Pool.trimIdle: the pool's present count when this slot was last
+    /// presented, the count trimIdle last saw, and when it saw it change.
+    presented_seq: u64 = 0,
+    seen_seq: u64 = UNSEEN,
+    used_ms: i64 = 0,
+
+    /// seen_seq before trimIdle first looked at this slot.
+    pub const UNSEEN: u64 = std.math.maxInt(u64);
 
     pub fn released(self: *Slot) void {
         self.busy = false;
@@ -217,6 +229,13 @@ pub fn Pool(comptime B: type) type {
         width: u32 = 0,
         height: u32 = 0,
         stats: Stats = .{},
+        /// Presents so far (each slot keeps the number of its last one).
+        seq: u64 = 0,
+        /// How long a spare buffer may sit unused before trimIdle drops it,
+        /// and whether one was dropped since the pool last had to make a
+        /// second buffer (which then doubles trim_after_ms).
+        trim_after_ms: i64 = TRIM_AFTER_MS,
+        trimmed: bool = false,
 
         pub fn init(backend: *B, n_slots: u8) Self {
             std.debug.assert(n_slots >= 1 and n_slots <= MAX_SLOTS);
@@ -248,6 +267,13 @@ pub fn Pool(comptime B: type) type {
             }
             for (self.slots[0..self.n_slots]) |*s| {
                 if (s.buffer == null) {
+                    // Making a second buffer again after trimIdle dropped
+                    // one: this surface does need two, so wait longer
+                    // before dropping it next time (no 14 MB churn).
+                    if (self.trimmed and self.live() > 0) {
+                        self.trim_after_ms = @min(self.trim_after_ms * 2, TRIM_AFTER_MAX_MS);
+                        self.trimmed = false;
+                    }
                     try self.backend.create(s, w, h);
                     s.width = w;
                     s.height = h;
@@ -270,6 +296,52 @@ pub fn Pool(comptime B: type) type {
             }
             slot.busy = true;
             slot.stale = Region.empty;
+            self.seq += 1;
+            slot.presented_seq = self.seq;
+        }
+
+        fn live(self: *const Self) usize {
+            var n: usize = 0;
+            for (self.slots[0..self.n_slots]) |*s| {
+                if (s.buffer != null) n += 1;
+            }
+            return n;
+        }
+
+        /// Drops spare buffers: every slot that is not the one presented
+        /// last, not held by the compositor (released), and not presented
+        /// for trim_after_ms. The buffer on screen always stays, and a busy
+        /// one is never touched, so wl_buffer release rules hold. A slot
+        /// made again later starts wholly stale (painted whole once, with
+        /// only the real change damaged). Call it as often as convenient:
+        /// time is taken from the calls. Returns how many were dropped.
+        pub fn trimIdle(self: *Self, now_ms: i64) usize {
+            var current: ?*Slot = null;
+            for (self.slots[0..self.n_slots]) |*s| {
+                if (s.buffer == null) continue;
+                if (s.presented_seq != s.seen_seq) {
+                    s.seen_seq = s.presented_seq;
+                    s.used_ms = now_ms;
+                }
+                if (s.presented_seq > 0 and (current == null or s.presented_seq > current.?.presented_seq)) current = s;
+            }
+            var dropped: usize = 0;
+            for (self.slots[0..self.n_slots]) |*s| {
+                if (s.buffer == null or s == current or s.busy) continue;
+                if (now_ms - s.used_ms < self.trim_after_ms) continue;
+                self.backend.destroy(s);
+                s.buffer = null;
+                s.map = &.{};
+                s.pixels = &.{};
+                s.stale = Region.whole;
+                s.presented_seq = 0;
+                s.seen_seq = Slot.UNSEEN;
+                s.used_ms = 0;
+                self.stats.destroyed += 1;
+                self.trimmed = true;
+                dropped += 1;
+            }
+            return dropped;
         }
 
         /// Destroys every buffer (resize, output gone, surface hidden).
@@ -282,6 +354,9 @@ pub fn Pool(comptime B: type) type {
                 s.pixels = &.{};
                 s.busy = false;
                 s.stale = Region.whole;
+                s.presented_seq = 0;
+                s.seen_seq = Slot.UNSEEN;
+                s.used_ms = 0;
                 self.stats.destroyed += 1;
             }
             self.width = 0;
@@ -910,4 +985,69 @@ test "Region.within" {
     try tt.expect(r.within(panel));
     r.add(.{ .x = 0, .y = 0, .w = 5, .h = 5 });
     try tt.expect(!r.within(panel));
+}
+
+test "trimIdle drops an unused spare, never the shown or a busy buffer" {
+    var fake = Fake{};
+    var pool = Pool(Fake).init(&fake, 2);
+    defer pool.deinit();
+    // A burst: the second paint finds the first buffer still held.
+    const a = (try pool.acquire(8, 8)).?;
+    pool.present(a, &Region.whole);
+    const b = (try pool.acquire(8, 8)).?;
+    pool.present(b, &Region.whole); // b is on screen now
+    try tt.expectEqual(@as(usize, 0), pool.trimIdle(1000)); // first sight: ages start
+    a.released();
+    try tt.expectEqual(@as(usize, 0), pool.trimIdle(1000 + TRIM_AFTER_MS - 1));
+    // b busy and current, a released and idle long enough: a goes.
+    try tt.expectEqual(@as(usize, 1), pool.trimIdle(1000 + TRIM_AFTER_MS));
+    try tt.expectEqual(@as(u32, 1), pool.stats.live());
+    try tt.expect(b.buffer != null);
+    b.released();
+    // b is the shown buffer: it stays however long it idles.
+    try tt.expectEqual(@as(usize, 0), pool.trimIdle(1000 + 10 * TRIM_AFTER_MS));
+    try tt.expectEqual(@as(u32, 1), pool.stats.live());
+    try tt.expectEqual(fake.created, fake.destroyed + 1);
+}
+
+test "trimIdle: a busy spare is kept; a surface that needs two backs off" {
+    var fake = Fake{};
+    var pool = Pool(Fake).init(&fake, 2);
+    defer pool.deinit();
+    const a = (try pool.acquire(8, 8)).?;
+    pool.present(a, &Region.whole);
+    const b = (try pool.acquire(8, 8)).?;
+    pool.present(b, &Region.whole);
+    _ = pool.trimIdle(0);
+    // a still held by the compositor: never destroyed.
+    try tt.expectEqual(@as(usize, 0), pool.trimIdle(TRIM_AFTER_MS * 3));
+    a.released();
+    try tt.expectEqual(@as(usize, 1), pool.trimIdle(TRIM_AFTER_MS * 3));
+    // The next burst needs two again: one is made, and the wait doubles.
+    const c = (try pool.acquire(8, 8)).?; // b busy, so a new slot
+    try tt.expect(c != b);
+    try tt.expectEqual(2 * TRIM_AFTER_MS, pool.trim_after_ms);
+    // A re-made slot is wholly stale: painted whole once.
+    try tt.expect(c.stale.full);
+}
+
+test "trimIdle backoff stops at its maximum" {
+    var fake = Fake{};
+    var pool = Pool(Fake).init(&fake, 2);
+    defer pool.deinit();
+    var now: i64 = 1;
+    var round: usize = 0;
+    while (round < 12) : (round += 1) {
+        const a = (try pool.acquire(4, 4)).?;
+        pool.present(a, &Region.whole);
+        const b = (try pool.acquire(4, 4)).?;
+        pool.present(b, &Region.whole);
+        a.released();
+        _ = pool.trimIdle(now);
+        now += pool.trim_after_ms;
+        _ = pool.trimIdle(now);
+        b.released();
+        now += 1;
+    }
+    try tt.expectEqual(TRIM_AFTER_MAX_MS, pool.trim_after_ms);
 }
