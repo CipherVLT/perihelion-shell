@@ -935,13 +935,17 @@ pub fn drawIconFit(c: Canvas, clip: Rect, cp: u32, x: i64, top: i64, box_w: i64,
 
 /// Condition effect kinds for the weather card animation — mirrors the
 /// bar's WeatherFx table (the shell can't import the bar's main.zig).
-const WeatherFx = enum { none, rain, snow, storm, clear, cloud, fog, wind };
+const WeatherFx = enum { none, rain, snow, storm, clear, fog, wind };
 
 /// Card animation for a condition family (weather.zig Kind).
 fn fxForKind(kind: wsvc.Kind) WeatherFx {
     return switch (kind) {
         .clear => .clear,
-        .partly_cloudy, .overcast => .cloud,
+        // No drift for clouds: it was four 5x3 px white blocks at low
+        // alpha crossing the card, which read as stray dashes on the glass
+        // (the same reason the clear-sky sweep went). Also no 30 fps
+        // repaint on a cloudy day.
+        .partly_cloudy, .overcast => .none,
         .fog => .fog,
         .drizzle, .freezing, .rain, .showers => .rain,
         .snow, .snow_showers => .snow,
@@ -1067,20 +1071,6 @@ fn drawWeatherFxCard(c: Canvas, r: Rect, kind: WeatherFx, frame: u32, tint: u32)
         // Perihelion: no sweeping highlight line on clear skies (it read as a
         // flickering grey line across the card); the sun glow stays.
         .clear => {},
-        .cloud => {
-            var i: i64 = 0;
-            while (i < 4) : (i += 1) {
-                const px = x0 + @mod(fi + i * @divTrunc(w, 4), w);
-                const py = y0 + @as(i64, @intFromFloat(fxHash01(i * 2 + 5) * fh));
-                var ky: i64 = 0;
-                while (ky < 3) : (ky += 1) {
-                    var kx: i64 = 0;
-                    while (kx < 5) : (kx += 1) {
-                        putCardFx(c, r, px + kx, py + ky, 0xFFFFFF, 45);
-                    }
-                }
-            }
-        },
         .fog => {
             var q: i64 = 0;
             while (q < 3) : (q += 1) {
@@ -4277,6 +4267,13 @@ fn testInkRight(px: []const u32, w: usize) i64 {
         if (p != 0) right = @max(right, @as(i64, @intCast(idx % w)));
     }
     return right;
+}
+
+test "weather card: cloudy skies draw no drift and need no animation ticks" {
+    const t = std.testing;
+    try t.expectEqual(WeatherFx.none, fxForKind(.partly_cloudy));
+    try t.expectEqual(WeatherFx.none, fxForKind(.overcast));
+    try t.expectEqual(WeatherFx.rain, fxForKind(.rain));
 }
 
 test "glyphAdvance: letters keep their advance, icons cover their ink" {
