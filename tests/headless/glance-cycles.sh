@@ -8,6 +8,12 @@
 # started itself are signalled, by PID.
 #   tests/headless/glance-cycles.sh SHELL_BIN [RUNS=3] [N=20]
 #
+# OUTPUT_SIZE=WxH sets the headless output's size (default: wlroots' 1280x720)
+# so the panel and buffers match a real monitor. SHELL_ENV="VAR=value ..."
+# is passed to the shell only (for labelled allocator diagnostics such as
+# MALLOC_MMAP_THRESHOLD_=131072; a diagnostic, never a fix). The shell's
+# thread count is printed too.
+#
 # LEAK_REPORT=1 with a Debug build (DebugAllocator): after the runs the
 # headless Mango is stopped, the shell's main() returns on the dead display
 # and DebugAllocator prints every allocation never freed, with its stack;
@@ -36,6 +42,12 @@ trap cleanup EXIT
 mkdir -p "${t}/run" "${t}/home/.config/mango"
 chmod 700 "${t}/run"
 : > "${t}/home/.config/mango/config.conf"
+if [ -n "${OUTPUT_SIZE:-}" ]; then
+    ow=${OUTPUT_SIZE%x*}
+    oh=${OUTPUT_SIZE#*x}
+    # name,mfact,nmaster,layout,transform,scale,x,y,width,height,refresh
+    printf 'monitorrule=HEADLESS-1,0.55,1,tile,0,1,0,0,%s,%s,60\n' "${ow}" "${oh}" > "${t}/home/.config/mango/config.conf"
+fi
 E=(env -i HOME="${t}/home" XDG_RUNTIME_DIR="${t}/run" PATH="${PATH}"
     WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1)
 
@@ -44,7 +56,8 @@ mg_pid=$!
 for _ in $(seq 50); do [ -S "${t}/run/wayland-0" ] && break; sleep 0.1; done
 [ -S "${t}/run/wayland-0" ] || { echo "headless mango did not start"; tail -5 "${t}/mango.log"; exit 1; }
 
-"${E[@]}" WAYLAND_DISPLAY=wayland-0 "${bin}" > "${t}/shell.log" 2>&1 &
+# shellcheck disable=SC2086  # SHELL_ENV is a list of VAR=value words
+"${E[@]}" WAYLAND_DISPLAY=wayland-0 ${SHELL_ENV:-} "${bin}" > "${t}/shell.log" 2>&1 &
 sh_pid=$!
 for _ in $(seq 50); do [ -S "${t}/run/perihelionbar-shell.sock" ] && break; sleep 0.1; done
 sleep 1
@@ -53,15 +66,17 @@ kill -0 "${sh_pid}" 2> /dev/null || { echo "shell exited at start"; tail -20 "${
 cli() { "${E[@]}" WAYLAND_DISPLAY=wayland-0 "${bin}" "$@" > /dev/null 2>&1 || true; }
 row() {
     local p=${sh_pid}
-    printf '%-22s rss %6.1f  pss %6.1f  anon %6.1f MB  fds %3d  memfd %d\n' "$1" \
+    printf '%-22s rss %6.1f  pss %6.1f  anon %6.1f MB  thr %2d  fds %3d  memfd %d\n' "$1" \
         "$(awk '/^VmRSS:/{print $2/1024}' "/proc/${p}/status")" \
         "$(awk '/^Pss:/{print $2/1024}' "/proc/${p}/smaps_rollup")" \
         "$(awk '/^RssAnon:/{print $2/1024}' "/proc/${p}/status")" \
+        "$(awk '/^Threads:/{print $2}' "/proc/${p}/status")" \
         "$(find "/proc/${p}/fd" -mindepth 1 | wc -l)" \
         "$(find "/proc/${p}/fd" -mindepth 1 -lname 'memfd:*' | wc -l)"
 }
 
-echo "== $(basename "${bin}") $("${bin}" --version 2>/dev/null | head -1) — headless, supplementary"
+echo "== $(basename "${bin}") $("${bin}" --version 2>/dev/null | head -1) — headless, supplementary${OUTPUT_SIZE:+, output ${OUTPUT_SIZE}}${SHELL_ENV:+, diagnostic env: ${SHELL_ENV}}"
+[ -n "${OUTPUT_SIZE:-}" ] && grep -m1 -oE 'HEADLESS-1[^,]*|[0-9]{3,4}x[0-9]{3,4}' "${t}/mango.log" | head -2 | sed 's/^/   mango: /' || true
 row "start"
 for r in $(seq "${runs}"); do
     for _ in $(seq "${n}"); do
