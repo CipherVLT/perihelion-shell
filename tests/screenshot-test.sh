@@ -40,8 +40,8 @@ EOF
 cat > "${t}/bin/wl-copy" <<'EOF'
 #!/usr/bin/env bash
 cat > /dev/null
-cp "$(command -v sleep)" "${T}/clipd" 2>/dev/null
-setsid "${T}/clipd" 30 > /dev/null 2>&1 < /dev/null &
+printf '#!/bin/sh\nsleep 30\n' > "${T}/clipd"; chmod 755 "${T}/clipd"
+setsid "${T}/clipd" > /dev/null 2>&1 < /dev/null &
 echo copied >> "${T}/copies"
 EOF
 printf '#!/bin/sh\necho "%s"\n' "${t}/pics" > "${t}/bin/xdg-user-dir"
