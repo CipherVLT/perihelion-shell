@@ -3,21 +3,58 @@
 #
 #   perihelion-screenshot region   drag a box (Super+Shift+S, Super+Print)
 #   perihelion-screenshot full     every screen (Print, Alt+Print)
+#
+# One at a time: a second press while a selection is open does nothing
+# (it used to stack a second slurp on top of the first). The selection gives
+# up after PERIHELION_SCREENSHOT_TIMEOUT seconds (default 60), and no slurp
+# outlives this script, however it ends: Esc, the timeout, or a kill.
 set -euo pipefail
 
 mode=${1:-region}
-dir="$(xdg-user-dir PICTURES 2>/dev/null || echo "${HOME}/Pictures")/Screenshots"
+timeout_s=${PERIHELION_SCREENSHOT_TIMEOUT:-60}
+run="${XDG_RUNTIME_DIR:-/tmp}"
+
+# The lock lives on fd 9. Every child below gets 9>&- so nothing keeps it:
+# wl-copy stays behind to serve the clipboard, and holding the lock it
+# would turn every later screenshot into a silent no-op.
+exec 9> "${run}/perihelion-screenshot.lock"
+flock -n 9 || exit 0
+
+sel_pid=
+sel_out=
+cleanup() {
+    if [[ -n ${sel_pid} ]] && kill -0 "${sel_pid}" 2>/dev/null; then
+        # `timeout` passes the signal on to slurp.
+        kill "${sel_pid}" 2>/dev/null || true
+        wait "${sel_pid}" 2>/dev/null || true
+    fi
+    [[ -n ${sel_out} ]] && rm -f "${sel_out}"
+    return 0
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+dir="$(xdg-user-dir PICTURES 2>/dev/null 9>&- || echo "${HOME}/Pictures")/Screenshots"
 mkdir -p "${dir}"
 file="${dir}/Screenshot_$(date +%Y-%m-%d_%H-%M-%S).png"
 
 case "${mode}" in
     region)
-        # Esc in slurp cancels: nothing is saved.
-        geometry=$(slurp -d -b 24273a88 -c 8aadf4ff -w 2) || exit 0
-        grim -g "${geometry}" "${file}"
+        # In the background so a signal reaches the trap above at once
+        # instead of after slurp returns. Esc in slurp (non-zero exit) and
+        # the timeout (124) both cancel: nothing is saved.
+        sel_out=$(mktemp "${run}/perihelion-screenshot.XXXXXX")
+        timeout "${timeout_s}" slurp -d -b 24273a88 -c 8aadf4ff -w 2 > "${sel_out}" 9>&- &
+        sel_pid=$!
+        rc=0
+        wait "${sel_pid}" || rc=$?
+        sel_pid=
+        geometry=$(< "${sel_out}")
+        [[ ${rc} -eq 0 && -n ${geometry} ]] || exit 0
+        grim -g "${geometry}" "${file}" 9>&-
         ;;
     full)
-        grim "${file}"
+        grim "${file}" 9>&-
         ;;
     *)
         echo "usage: $0 region|full" >&2
@@ -25,5 +62,5 @@ case "${mode}" in
         ;;
 esac
 
-wl-copy --type image/png < "${file}"
+wl-copy --type image/png < "${file}" 9>&-
 echo "${file}"

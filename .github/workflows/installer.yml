@@ -38,6 +38,8 @@ jobs:
         run: bash tests/installer/stale-db-test.sh
       - name: Quickshell built for another Qt is warned about; the app drawer logs a crash instead of a dialog
         run: bash tests/installer/qt-mismatch-test.sh
+      - name: "Screenshot: one at a time, Esc / timeout / kill leave no slurp, wl-copy does not keep the lock"
+        run: bash tests/screenshot-test.sh
       - name: "Install docs: every relative link resolves; untested distros are labelled"
         run: bash tests/docs-check.sh
 
