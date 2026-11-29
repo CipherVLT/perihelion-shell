@@ -33,6 +33,7 @@ record() { :; }
 place_system_config() { put_system 644 "\$1" "\$2"; }
 font_path() { printf '%s' "${work}/fonts/JetBrainsMonoNerdFont-Regular.ttf"; }
 check_command() { false; }
+NVIDIA_DRIVER_FILE="${work}/no-nvidia"  # the host's driver must not decide the corner radius
 SRC_DIR="${repo}" COMMIT=abc1234 OPT_YES=0 OPT_EXISTING="" WANT_MANGO=1 WANT_HYPR=0
 BACKUP_DIR="\${STATE_DIR}/backup-\${1}"
 mkdir -p "\${STATE_DIR}"
@@ -61,7 +62,8 @@ check test ! -e "${C}/cfg/keybinds.conf.perihelion-new"
 check grep -qx 'file:~/.config/mango/config.conf=beside' "${S}/installer-answers"
 check grep -qE '^file:~/.config/mango/cfg/autostart.conf=new:[0-9a-f]{64}$' "${S}/installer-answers"
 check grep -qx 'file:~/.config/mango/cfg/keybinds.conf=keep' "${S}/installer-answers"
-check cmp -s "${repo}/desktop/mango/cfg/appearance.conf" "${C}/cfg/appearance.conf"
+# New, without NVIDIA's driver: the shipped file with rounded corners.
+check cmp -s <(sed 's/^border_radius=0$/border_radius=12/' "${repo}/desktop/mango/cfg/appearance.conf") "${C}/cfg/appearance.conf"
 check grep -qx 'bind=SUPER,i,spawn,perihelion-shell glance toggle' "${repo}/desktop/mango/cfg/keybinds.conf"
 
 echo "== second run: every answer remembered, nothing asked, nothing backed up"

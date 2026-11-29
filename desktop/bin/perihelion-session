@@ -7,11 +7,15 @@
 # Only when ~/.config/mango/config.conf is missing, Perihelion's defaults
 # (/usr/share/perihelion/mango: config.conf and cfg/) are copied in; a file
 # that exists is never replaced, and a config of yours is never touched.
+# The new cfg/appearance.conf gets rounded window corners (border_radius=12)
+# unless NVIDIA's proprietary driver is loaded (square, the shipped 0):
+# SceneFX draws dots along rounded borders there (wlrfx/scenefx#233).
 # The same file on Arch (install.sh) and Perihelion Linux.
 set -u
 
 defaults=${PERIHELION_MANGO_DEFAULTS:-/usr/share/perihelion/mango}
 cfg="${XDG_CONFIG_HOME:-${HOME}/.config}/mango"
+nvidia=${NVIDIA_DRIVER_FILE:-/proc/driver/nvidia/version}
 log_dir="${PERIHELIONBAR_LOG_DIR:-${HOME}/.config/perihelionbar-config/logs}/perihelion-session"
 mkdir -p "${log_dir}" 2>/dev/null
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "${log_dir}/trace.log" 2>/dev/null || true; }
@@ -27,6 +31,9 @@ else
         dest="${cfg}/${rel}"
         [ -e "${dest}" ] && continue
         mkdir -p "$(dirname "${dest}")" && cp --no-preserve=mode,ownership "${src}" "${dest}" && chmod 644 "${dest}" && n=$((n + 1))
+        if [ "${rel}" = cfg/appearance.conf ] && [ ! -r "${nvidia}" ]; then
+            sed -i 's/^border_radius=0$/border_radius=12/' "${dest}"
+        fi
     done < <(find "${defaults}" -type f -name '*.conf' -print0)
     log "login: seeded ${cfg} from ${defaults} (${n} files)"
 fi

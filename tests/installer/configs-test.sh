@@ -159,5 +159,22 @@ NVIDIA_DRIVER_FILE=${work}/no-nvidia; printf 'border_radius=12\n' > "${A}"
 reset_lists; check_mango_radius "${A}"
 check test "${#WARNINGS[@]}" -eq 0
 
+echo "== window corners per GPU: 12 without NVIDIA's driver, 0 with it, a value of yours kept"
+AP="${C}/mango/cfg/appearance.conf"
+NVIDIA_DRIVER_FILE=${work}/no-nvidia
+check grep -qx 'border_radius=12' "${AP}"        # the fresh home above (no driver)
+reset_lists; install_mango_config "${C}" >/dev/null
+check test "${#CONFIGS_WRITTEN[@]}" -eq 0        # an untouched earlier copy matches: nothing asked, nothing written
+check test "${#CONFIGS_BESIDE[@]}" -eq 0
+rm -f "${AP}"
+NVIDIA_DRIVER_FILE=${work}/nvidia-version
+reset_lists; install_mango_config "${C}" >/dev/null
+check grep -qx 'border_radius=0' "${AP}"
+check cmp -s "${repo}/desktop/mango/cfg/appearance.conf" "${AP}"   # with the driver: the shipped file as is
+sed -i 's/^border_radius=0$/border_radius=7/' "${AP}"
+NVIDIA_DRIVER_FILE=${work}/no-nvidia
+reset_lists; install_mango_config "${C}" >/dev/null 2>&1 || true
+check grep -qx 'border_radius=7' "${AP}"          # yours: kept (OPT_YES keeps a changed file)
+
 (( fails )) && echo "configs-test: FAILED" || echo "configs-test: all passed"
 exit "${fails}"

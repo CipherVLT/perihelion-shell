@@ -1855,7 +1855,7 @@ const G_GENERAL = [_]Group{
 const G_DECOR_TOP = [_]Group{
     .{ .title = "Borders and corners", .opts = &.{
         oNum(.appearance, "border_px", 4, 0, 32, 1, "Border width (px)", ""),
-        oNum(.appearance, "border_radius", 0, 0, 64, 1, "Corner radius (px)", "0 by default. Rounded corners can leave dots along the window border on some NVIDIA setups; set it lower if you see them. Frosted GTK windows follow it at the next theme change."),
+        oNum(.appearance, "border_radius", 0, 0, 64, 1, "Corner radius (px)", "12 on a new install, 0 with NVIDIA's proprietary driver, where rounded corners can leave dots along the window border; set it lower if you see them. Frosted GTK windows follow it at the next theme change."),
         oTg(.misc, "no_border_when_single", false, "No border for a single window", ""),
         oTg(.appearance, "no_radius_when_single", false, "Square corners for a single window", ""),
     } },

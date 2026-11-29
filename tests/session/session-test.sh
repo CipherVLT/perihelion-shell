@@ -15,7 +15,7 @@ trap 'pkill -f "${t}/" 2>/dev/null; rm -rf "${t}"' EXIT
 # appdrawer or perihelion-shell installed on this machine is never found.
 tools=${t}/tools
 mkdir -p "${tools}"
-for p in bash sh env date mkdir wc tail mv cp chmod dirname find id flock setsid grep sleep cat; do
+for p in bash sh env date mkdir wc tail mv cp chmod dirname find id flock setsid grep sed sleep cat; do
     real=$(command -v "${p}") || { echo "session-test: ${p} not found"; exit 1; }
     ln -s "${real}" "${tools}/${p}"
 done
@@ -43,14 +43,19 @@ EOF
 chmod 755 "${bin}/mango"
 home=${t}/home
 mkdir -p "${home}"
+# No NVIDIA driver unless a step says so: the host's own must not decide.
+nvidia=${t}/no-nvidia
 login() { env -i HOME="${home}" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${defaults}" \
-    bash "${repo}/desktop/bin/perihelion-session" "$@"; }
+    NVIDIA_DRIVER_FILE="${nvidia}" bash "${repo}/desktop/bin/perihelion-session" "$@"; }
 snapshot() { (cd "${home}/.config/mango" && find . -type f -print0 | sort -z | xargs -0 sha256sum; find . -printf '%p %m\n' | sort); }
 unchanged() { [ "$(snapshot)" = "${before}" ]; }
 
 login
 check test -f "${home}/.config/mango/config.conf"
-check diff -r "${defaults}" "${home}/.config/mango"
+check diff -r -x appearance.conf "${defaults}" "${home}/.config/mango"
+# Rounded corners without NVIDIA's driver; only that line differs.
+check grep -qx 'border_radius=12' "${home}/.config/mango/cfg/appearance.conf"
+check test "$(diff "${defaults}/cfg/appearance.conf" "${home}/.config/mango/cfg/appearance.conf" | grep -c '^[<>]')" -eq 2
 check grep -qx 'exec_once=perihelion-session-start' "${home}/.config/mango/cfg/autostart.conf"
 check grep -qx 'mango ' "${home}/mango-runs"
 check test "$(stat -c %a "${home}/.config/mango/config.conf")" = 644
@@ -60,6 +65,23 @@ before=$(snapshot)
 login --some-arg
 check unchanged
 check grep -qx 'mango --some-arg' "${home}/mango-runs"
+
+step "NVIDIA's proprietary driver: square corners (the shipped 0)"
+rm -rf "${home}/.config/mango"
+nvidia=${t}/nvidia-version; echo 'NVRM version: 620.73.04' > "${nvidia}"
+login
+check diff -r "${defaults}" "${home}/.config/mango"
+check grep -qx 'border_radius=0' "${home}/.config/mango/cfg/appearance.conf"
+
+step "an appearance.conf of yours keeps its radius (only missing files are added)"
+rm -rf "${home}/.config/mango"
+mkdir -p "${home}/.config/mango/cfg"
+printf 'border_radius=5\n' > "${home}/.config/mango/cfg/appearance.conf"
+nvidia=${t}/no-nvidia
+login
+check grep -qx 'border_radius=5' "${home}/.config/mango/cfg/appearance.conf"
+check test -f "${home}/.config/mango/cfg/keybinds.conf"
+rm -rf "${home}/.config/mango"; login  # back to a seeded home for the steps below
 
 step "a config of yours is never touched (not even a missing part added)"
 rm -rf "${home}/.config/mango"
@@ -75,7 +97,7 @@ rm -rf "${home}/.config/mango"
 env -i HOME="${home}" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${t}/nowhere" \
     bash "${repo}/desktop/bin/perihelion-session"
 check test ! -e "${home}/.config/mango/config.conf"
-check test "$(wc -l < "${home}/mango-runs")" -eq 4
+check test "$(wc -l < "${home}/mango-runs")" -eq 7
 
 step "XDG_CONFIG_HOME is followed"
 env -i HOME="${home}" XDG_CONFIG_HOME="${t}/xdg" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${defaults}" \

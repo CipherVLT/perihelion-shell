@@ -178,10 +178,12 @@ install_configs() {
 # MangoWM: ~/.config/mango/config.conf pulls in cfg/*.conf (Perihelion
 # Settings' Mango pages edit those): keys, autostart, look, input, rules.
 install_mango_config() {
-    local cfg=$1 f
+    local cfg=$1 f src
     place_config "${SRC_DIR}/desktop/mango/config.conf" "${cfg}/mango/config.conf"
     for f in "${SRC_DIR}"/desktop/mango/cfg/*.conf; do
-        place_config "${f}" "${cfg}/mango/cfg/$(basename "${f}")"
+        src=${f}
+        [[ $(basename "${f}") == appearance.conf ]] && src=$(mango_appearance_for_gpu "${f}")
+        place_config "${src}" "${cfg}/mango/cfg/$(basename "${f}")"
     done
     if check_command mango && ! mango -p -c "${cfg}/mango/config.conf" >> "${LOG_FILE}" 2>&1; then
         warn "mango -p does not accept ~/.config/mango/config.conf (details in the log)"
@@ -194,6 +196,21 @@ install_mango_config() {
 # ships border_radius=0; a kept appearance.conf may still round. Note only:
 # the user's file is not changed here.
 NVIDIA_DRIVER_FILE=${NVIDIA_DRIVER_FILE:-/proc/driver/nvidia/version}
+
+# Window corners for Perihelion's own appearance.conf: rounded (12) unless
+# NVIDIA's proprietary driver is loaded, where they stay square (0, the
+# value the file ships with). Only Perihelion's copy is adjusted, before
+# place_config compares or writes it: a file of yours is never edited, and
+# an untouched copy installed earlier on this machine matches it, so there
+# is nothing to ask about.
+mango_radius_default() { if [[ -r ${NVIDIA_DRIVER_FILE} ]]; then echo 0; else echo 12; fi; }
+mango_appearance_for_gpu() { # SHIPPED_APPEARANCE_CONF -> path of the copy to place
+    local out="${STATE_DIR}/appearance.conf.for-this-gpu"
+    mkdir -p "${STATE_DIR}"
+    sed "s/^border_radius=0\$/border_radius=$(mango_radius_default)/" "$1" > "${out}"
+    printf '%s' "${out}"
+}
+
 check_mango_radius() { # APPEARANCE_CONF
     local r
     [[ -r ${NVIDIA_DRIVER_FILE} && -r $1 ]] || return 0
