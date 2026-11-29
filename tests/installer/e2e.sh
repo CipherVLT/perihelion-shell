@@ -113,7 +113,13 @@ if [[ ${wm} == mango ]]; then
     check test ! -e /home/latecomer/.config/mango
     runuser -u latecomer -- env -i HOME=/home/latecomer USER=latecomer PATH=/tmp/stub-mango:/usr/bin:/bin perihelion-session
     check test -f /home/latecomer/mango-ran
-    check diff -r /usr/share/perihelion/mango /home/latecomer/.config/mango
+    # Seeded from the defaults: every file as shipped, except that a new
+    # appearance.conf gets this machine's corner radius (12, or the shipped
+    # 0 with NVIDIA's proprietary driver). seed-radius-test.sh covers the
+    # helper in the sandbox.
+    # shellcheck source=tests/installer/seed-check.sh
+    . "${repo}/tests/installer/seed-check.sh"
+    check seeded_as_expected /usr/share/perihelion/mango /home/latecomer/.config/mango /proc/driver/nvidia/version
     check mango -p -c /home/latecomer/.config/mango/config.conf
     check grep -qx 'exec_once=perihelion-session-start' /home/latecomer/.config/mango/cfg/autostart.conf
     owned_by_user() { [[ -z $(find /home/latecomer/.config/mango ! -user latecomer) ]]; }

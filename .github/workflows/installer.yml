@@ -32,6 +32,8 @@ jobs:
         run: bash tests/installer/leftovers-test.sh
       - name: Login session seeds ~/.config/mango once; the session starter starts each piece once
         run: bash tests/session/session-test.sh
+      - name: "A new user's first login seeds the Mango defaults, corner radius per GPU, nothing else changed"
+        run: bash tests/installer/seed-radius-test.sh
       - name: Title and steps per terminal (no emoji on TERM=linux, no colour in a pipe)
         run: bash tests/installer/banner-test.sh
       - name: A stale package database (404) is explained, refreshed and retried
