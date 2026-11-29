@@ -15,13 +15,13 @@
 //! "latest <tag> <installed version> available|up_to_date", "skipped <why>".
 
 const std = @import("std");
+const spawn = @import("spawn");
 const core = @import("updater_core.zig");
 const cli_version = @import("cli_version");
 
 const gpa = std.heap.c_allocator;
 
 const libc = struct {
-    extern "c" fn fork() c_int;
     extern "c" fn pipe2(fds: *[2]c_int, flags: c_int) c_int;
     extern "c" fn dup2(a: c_int, b: c_int) c_int;
     extern "c" fn close(fd: c_int) c_int;
@@ -106,7 +106,7 @@ pub fn run(argv: []const []const u8, cwd: ?[]const u8, limit_s: c_uint, buf: []u
 
     var fds: [2]c_int = .{ -1, -1 };
     if (libc.pipe2(&fds, O_CLOEXEC) != 0) return .{ .exited_ok = false, .out = "pipe failed" };
-    const pid = libc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) {
         _ = libc.close(fds[0]);
         _ = libc.close(fds[1]);

@@ -138,6 +138,15 @@ pub fn build(b: *Build) !void {
         .link_libc = true,
     });
     exe_mod.addImport("respawn", respawn_mod);
+    // Child-process hygiene for every fork (src/spawn.zig), shared with the
+    // shell: SIGPIPE back to default, PDEATHSIG for owned children, stop().
+    const spawn_mod = b.createModule(.{
+        .root_source_file = b.path("src/spawn.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    exe_mod.addImport("spawn", spawn_mod);
     // Reused wl_shm buffers per surface (src/shm_pool.zig), shared with the
     // shell: no Wayland import of its own, the bar passes its `wl` in.
     const shm_pool_mod = b.createModule(.{
@@ -305,6 +314,11 @@ pub fn build(b: *Build) !void {
     const shm_pool_test_step = b.step("test-shm-pool", "Run src/shm_pool.zig unit tests");
     shm_pool_test_step.dependOn(&b.addRunArtifact(shm_pool_tests).step);
 
+    // `zig build test-spawn`: SIGPIPE reset, PDEATHSIG, stop() and reaping.
+    const spawn_tests = b.addTest(.{ .root_module = spawn_mod, .use_llvm = true, .use_lld = true });
+    const spawn_test_step = b.step("test-spawn", "Run src/spawn.zig unit tests");
+    spawn_test_step.dependOn(&b.addRunArtifact(spawn_tests).step);
+
     // `zig build test-respawn`: the restart rule after an output goes away.
     const respawn_tests = b.addTest(.{ .root_module = respawn_mod, .use_llvm = true, .use_lld = true });
     const respawn_test_step = b.step("test-respawn", "Run src/respawn.zig unit tests");
@@ -358,6 +372,7 @@ pub fn build(b: *Build) !void {
         .link_libc = true,
     });
     welcome_mod.addImport("cli_version", cli_version_mod);
+    welcome_mod.addImport("spawn", spawn_mod);
     welcome_mod.linkSystemLibrary("gtk4", .{});
     welcome_mod.linkSystemLibrary("libadwaita-1", .{});
     welcome_mod.linkSystemLibrary("gobject-2.0", .{});
@@ -394,6 +409,7 @@ pub fn build(b: *Build) !void {
         .link_libc = true,
     });
     config_mod.addImport("cli_version", cli_version_mod);
+    config_mod.addImport("spawn", spawn_mod);
     // Settings > Mango's test checks its border_radius default against the shipped file.
     config_mod.addAnonymousImport("mango_appearance_conf", .{ .root_source_file = b.path("../desktop/mango/cfg/appearance.conf") });
     config_mod.linkSystemLibrary("gtk4", .{});

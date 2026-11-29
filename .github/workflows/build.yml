@@ -61,6 +61,9 @@ jobs:
       - name: Unit-test the restart rule after an output goes away
         working-directory: perihelionbar
         run: /opt/zig/zig build test-respawn
+      - name: Unit-test child-process hygiene (SIGPIPE reset, PDEATHSIG, stop and reap)
+        working-directory: perihelionbar
+        run: /opt/zig/zig build test-spawn
       - name: "Unit-test Settings > Updates (versions, release JSON, redirect host, SHA256SUMS, tar listing, manifest/allowlist, argv, buttons)"
         working-directory: perihelionbar
         run: /opt/zig/zig build test-updater

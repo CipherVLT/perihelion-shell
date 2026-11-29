@@ -14,6 +14,7 @@
 //! no failure may break the settings page being built.
 
 const std = @import("std");
+const spawn = @import("spawn");
 
 const gpa = std.heap.c_allocator;
 
@@ -26,7 +27,6 @@ extern "c" fn read(fd: c_int, buf: [*]u8, count: usize) isize;
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
 extern "c" fn rename(oldpath: [*:0]const u8, newpath: [*:0]const u8) c_int;
 extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
-extern "c" fn fork() c_int;
 extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 extern "c" fn symlink(target: [*:0]const u8, linkpath: [*:0]const u8) c_int;
 extern "c" fn unlink(path: [*:0]const u8) c_int;
@@ -567,7 +567,7 @@ pub fn spawnWait(argv: []const []const u8) bool {
     var zbufs: [MAX_ARGV][MAX_ARG]u8 = undefined;
     var exec_argv: [MAX_ARGV + 1]?[*:0]const u8 = undefined;
     if (!buildArgv(argv, &zbufs, &exec_argv)) return false;
-    const pid = fork();
+    const pid = spawn.forkChild(.owned);
     if (pid < 0) return false;
     if (pid == 0) {
         _ = std.c.execve("/usr/bin/env", @ptrCast(&exec_argv), std.c.environ);
@@ -593,7 +593,7 @@ pub fn captureOneLine(argv: []const []const u8) ?[]u8 {
         extern "c" fn poll(fds: [*]PollFd, nfds: c_ulong, timeout: c_int) c_int;
     };
     if (S.pipe(&fds) != 0) return null;
-    const pid = fork();
+    const pid = spawn.forkChild(.owned);
     if (pid < 0) {
         _ = close(fds[0]);
         _ = close(fds[1]);

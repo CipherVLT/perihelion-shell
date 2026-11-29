@@ -16,6 +16,7 @@ const icontheme = @import("icontheme.zig");
 const dbusmenu = @import("dbusmenu.zig");
 const logging = @import("logging.zig");
 const respawn = @import("respawn");
+const spawn = @import("spawn");
 const shm_pool = @import("shm_pool");
 const BarShm = shm_pool.WlBackend(wl);
 const cli_version = @import("cli_version");
@@ -1874,7 +1875,7 @@ fn spawnMoveLauncher(from: usize, to: usize) bool {
 /// reapChildren grabbed the already-exited child) ends the wait and lets
 /// dropMatchesFile verify ground truth. Gives up past ~5s.
 fn spawnAndWait(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) bool {
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.owned);
     if (pid < 0) return false;
     if (pid == 0) {
         _ = std.c.execve(path, argv, std.c.environ);
@@ -2046,10 +2047,9 @@ const ClickRegions = struct {
     }
 };
 
-// fork() is kept as a private helper inside std.c too (see the socket()
-// comment above) — bind it ourselves.
+// setpgid() is not bound in std.c here either (see the socket() comment
+// above) — bind it ourselves. fork() goes through spawn.forkChild.
 const libc_proc = struct {
-    extern "c" fn fork() c_int;
     extern "c" fn setpgid(pid: c_int, pgid: c_int) c_int;
 };
 
@@ -2081,7 +2081,7 @@ const Job = struct {
         if (std.c.pipe(&pipe_fds) != 0) return false;
         setCloexec(pipe_fds[0]);
         _ = std.c.fcntl(pipe_fds[0], posix.F.SETFL, @as(c_int, 0o4000)); // O_NONBLOCK
-        const pid = libc_proc.fork();
+        const pid = spawn.forkChild(.owned);
         if (pid < 0) {
             _ = posix.system.close(pipe_fds[0]);
             _ = posix.system.close(pipe_fds[1]);
@@ -2143,7 +2143,7 @@ const Job = struct {
 /// it survives us and doesn't leave a zombie — the same thing waybar itself
 /// does for "on-click" commands.
 fn spawnDetached(command: [:0]const u8) void {
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) return; // fork failed; nothing sensible to do about it
     if (pid == 0) {
         // First child: fork again immediately and exit, so the real
@@ -2152,7 +2152,7 @@ fn spawnDetached(command: [:0]const u8) void {
         // main()'s cleanup (Wayland disconnect, allocator deinit, ...) —
         // this process shares those fds with the parent, which still needs
         // them.
-        const pid2 = libc_proc.fork();
+        const pid2 = spawn.forkChild(.detached);
         if (pid2 == 0) {
             _ = std.c.setsid();
             var argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", command.ptr, null };
@@ -2182,10 +2182,10 @@ fn spawnPlayerctlCommand(player: []const u8, command: [*:0]const u8) void {
     player_buf[player.len] = 0;
     const player_z: [:0]const u8 = player_buf[0..player.len :0];
 
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) return;
     if (pid == 0) {
-        const pid2 = libc_proc.fork();
+        const pid2 = spawn.forkChild(.detached);
         if (pid2 == 0) {
             _ = std.c.setsid();
             // Routed through /usr/bin/env for PATH search, same as
@@ -4210,6 +4210,15 @@ var vol_open_bar: ?*Bar = null;
 /// stays as fallback. -1 when down (the 1s
 /// tick respawns past CAVA-style delay via vol_sub_dead_since).
 var vol_sub_fd: posix.fd_t = -1;
+/// The `pactl subscribe` behind vol_sub_fd, ended with it.
+var vol_sub_pid: c_int = -1;
+
+fn closeVolumeSubscribe() void {
+    if (vol_sub_fd >= 0) _ = posix.system.close(vol_sub_fd);
+    vol_sub_fd = -1;
+    spawn.stop(vol_sub_pid, false, 200);
+    vol_sub_pid = -1;
+}
 var vol_sub_dead_since: i64 = 0;
 /// Poll-change OSD suppressions remaining (60ms ticks): a mixer-driven
 /// master set would otherwise echo as an OSD ~100ms later when the wpctl
@@ -4477,7 +4486,7 @@ fn startVolumeListFetch() void {
     const write_fd = pipe_fds[1];
     setCloexec(read_fd);
     _ = std.c.fcntl(read_fd, posix.F.SETFL, @as(c_int, 0o4000));
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.owned);
     if (pid < 0) {
         _ = posix.system.close(read_fd);
         _ = posix.system.close(write_fd);
@@ -4526,7 +4535,7 @@ fn startVolumeSubscribe() void {
     const write_fd = pipe_fds[1];
     setCloexec(read_fd);
     _ = std.c.fcntl(read_fd, posix.F.SETFL, @as(c_int, 0o4000));
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.owned);
     if (pid < 0) {
         _ = posix.system.close(read_fd);
         _ = posix.system.close(write_fd);
@@ -4542,6 +4551,7 @@ fn startVolumeSubscribe() void {
     }
     _ = posix.system.close(write_fd);
     vol_sub_fd = read_fd;
+    vol_sub_pid = pid;
 }
 
 /// Drains pending subscribe events; true when the feed died (EOF/error) and
@@ -6750,8 +6760,11 @@ fn realMain() !void {
         if (custom_script_timer_fds[i] >= 0) _ = posix.system.close(custom_script_timer_fds[i]);
         if (custom_scripts[i].pending_fd >= 0) _ = posix.system.close(custom_scripts[i].pending_fd);
     };
+    // On the way out, end and reap the long-lived children; a bar killed
+    // outright takes them along through PDEATHSIG instead (spawn.zig).
     defer {
-        if (cava_state.pending_fd >= 0) _ = posix.system.close(cava_state.pending_fd);
+        closeCava();
+        closeVolumeSubscribe();
     }
     if (cavaWanted()) startCavaFetch();
     initBacklight();
@@ -7351,10 +7364,7 @@ fn realMain() !void {
             // PipeWire change event: re-poll volume immediately so the OSD
             // tracks the knob/keys in ~100ms rather than on the timer's
             // schedule. Dead feed (HUP) is respawned by the 1s tick below.
-            if (readVolumeSubscribe(&volume)) {
-                _ = posix.system.close(vol_sub_fd);
-                vol_sub_fd = -1;
-            }
+            if (readVolumeSubscribe(&volume)) closeVolumeSubscribe();
         }
     }
 }
@@ -7432,7 +7442,7 @@ const PolledCommand = struct {
         // that window doesn't leak it into the spawned app.
         setCloexec(read_fd);
 
-        const pid = libc_proc.fork();
+        const pid = spawn.forkChild(.owned);
         if (pid < 0) {
             _ = posix.system.close(read_fd);
             _ = posix.system.close(write_fd);
@@ -7612,6 +7622,10 @@ fn ensureCavaConf(conf: [:0]const u8) void {
 
 const CavaState = struct {
     pending_fd: posix.fd_t = -1,
+    /// The running cava, so closing the pipe also ends it (spawn.stop).
+    /// Closing alone used to leave it running: cava ignores SIGPIPE as we
+    /// did, and in silence it never writes and never notices.
+    pid: c_int = -1,
     read_buf: [512]u8 = undefined,
     read_len: usize = 0,
     bars: [CAVA_BARS]u32 = @as([CAVA_BARS]u32, @splat(0)),
@@ -7654,6 +7668,8 @@ fn closeCava() void {
     if (cava_state.pending_fd >= 0) _ = posix.system.close(cava_state.pending_fd);
     cava_state.pending_fd = -1;
     cava_state.read_len = 0;
+    spawn.stop(cava_state.pid, false, 200);
+    cava_state.pid = -1;
 }
 
 /// Whether the cava daemon should be running: the right-group module wants
@@ -7692,7 +7708,7 @@ fn startCavaFetch() void {
     const write_fd = pipe_fds[1];
     setCloexec(read_fd);
 
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.owned);
     if (pid < 0) {
         _ = posix.system.close(read_fd);
         _ = posix.system.close(write_fd);
@@ -7707,6 +7723,7 @@ fn startCavaFetch() void {
     }
     _ = posix.system.close(write_fd);
     cava_state.pending_fd = read_fd;
+    cava_state.pid = pid;
 }
 
 /// Applies one ';'-separated frame's worth of bar values (0..ascii_max_range)

@@ -128,6 +128,13 @@ pub fn build(b: *Build) !void {
     widgets_mod.addImport("netrate", netrate_mod);
     widgets_mod.addImport("userinfo", userinfo_mod);
     widgets_mod.addImport("logging", logging_mod);
+    // Child-process hygiene (SIGPIPE reset, PDEATHSIG), shared with the bar.
+    widgets_mod.addImport("spawn", b.createModule(.{
+        .root_source_file = b.path("../perihelionbar/src/spawn.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }));
 
     // Album-art decode for the media card: same gdk-pixbuf shim the bar
     // compiles for tray icons, referenced out of ../perihelionbar/src like the

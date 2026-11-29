@@ -12,6 +12,7 @@
 //! shell renders with Cairo.
 
 const std = @import("std");
+const spawn = @import("spawn");
 const posix = std.posix;
 const font_mod = @import("font");
 const art_mod = @import("art");
@@ -1088,18 +1089,13 @@ fn drawWeatherFxCard(c: Canvas, r: Rect, kind: WeatherFx, frame: u32, tint: u32)
 
 // --- spawn helper (ported from the bar's spawnDetached) -------------------
 
-const libc_proc = struct {
-    // fork() is kept as a private helper inside std.c — bind it ourselves.
-    extern "c" fn fork() c_int;
-};
-
 /// Runs `command` through `sh -c`, detached via the standard double-fork so
 /// it survives us and doesn't leave a zombie.
 pub fn spawnDetached(command: [:0]const u8) void {
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) return;
     if (pid == 0) {
-        const pid2 = libc_proc.fork();
+        const pid2 = spawn.forkChild(.detached);
         if (pid2 == 0) {
             _ = std.c.setsid();
             var argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", command.ptr, null };
@@ -1116,10 +1112,10 @@ pub fn spawnDetached(command: [:0]const u8) void {
 /// no argument (a player name, a URL) is ever parsed as shell text. Glance
 /// runs its actions this way through /usr/bin/env.
 pub fn spawnDetachedArgv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) void {
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) return;
     if (pid == 0) {
-        const pid2 = libc_proc.fork();
+        const pid2 = spawn.forkChild(.detached);
         if (pid2 == 0) {
             _ = std.c.setsid();
             _ = std.c.execve(path, argv, std.c.environ);
@@ -1174,7 +1170,7 @@ pub const Fetcher = struct {
         const write_fd = pipe_fds[1];
         setCloexec(read_fd);
 
-        const pid = libc_proc.fork();
+        const pid = spawn.forkChild(.owned);
         if (pid < 0) {
             _ = posix.system.close(read_fd);
             _ = posix.system.close(write_fd);
@@ -5318,7 +5314,6 @@ const IN_WATCH_MASK: u32 = IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED
 
 extern "c" fn inotify_init1(flags: c_int) c_int;
 extern "c" fn inotify_add_watch(fd: c_int, path: [*:0]const u8, mask: u32) c_int;
-extern "c" fn fork() c_int;
 extern "c" fn setsid() i32;
 extern "c" fn chdir(path: [*:0]const u8) c_int;
 extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
@@ -6078,7 +6073,7 @@ pub const IconsWidget = struct {
         }
         child_argv[argc] = null;
 
-        const pid = fork();
+        const pid = spawn.forkChild(.detached);
         if (pid < 0) {
             logging.step("icons: fork failed (errno {d})", .{pid});
             return;

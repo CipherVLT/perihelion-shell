@@ -21,6 +21,7 @@
 // Modules and Shortcuts tabs are still placeholders — later steps.
 
 const std = @import("std");
+const spawn = @import("spawn");
 const cli_version = @import("cli_version");
 const updater_core = @import("updater_core.zig");
 const updater_run = @import("updater_run.zig");
@@ -58,10 +59,6 @@ extern "c" fn dup2(oldfd: c_int, newfd: c_int) c_int;
 const PollFd = extern struct { fd: c_int, events: i16, revents: i16 };
 extern "c" fn poll(fds: [*]PollFd, nfds: c_ulong, timeout: c_int) c_int;
 const POLLIN: i16 = 0x0001;
-
-const libc_proc = struct {
-    extern "c" fn fork() c_int;
-};
 
 const O_CREAT: c_int = 0o100;
 const O_TRUNC: c_int = 0o1000;
@@ -565,7 +562,7 @@ fn runCaptured(argv: []const [:0]const u8, timeout_ms: i32) ?[]u8 {
     const read_fd = fds[0];
     const write_fd = fds[1];
 
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.owned);
     if (pid < 0) {
         _ = close(read_fd);
         _ = close(write_fd);
@@ -1537,10 +1534,10 @@ fn signalPidfile(path: [:0]const u8, warn: bool) void {
 /// for "start the bar and don't wait around for it."
 fn launchDetached(argv: []const [:0]const u8) void {
     if (argv.len == 0 or argv.len > 14) return;
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) return;
     if (pid == 0) {
-        const pid2 = libc_proc.fork();
+        const pid2 = spawn.forkChild(.detached);
         if (pid2 == 0) {
             _ = std.c.setsid();
             var buf: [16]?[*:0]const u8 = undefined;
@@ -6125,7 +6122,7 @@ fn buildPkexecWrapper(cmd: []const u8) ?[:0]u8 {
 /// and init reaps it. Poll/reaper timers waitpid(WNOHANG) the tracked pid.
 fn launchApplyChild(argv: []const [:0]const u8) c_int {
     if (argv.len == 0 or argv.len > 14) return -1;
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) return -1;
     if (pid == 0) {
         var buf: [16]?[*:0]const u8 = undefined;
@@ -6863,7 +6860,7 @@ fn sysRun(argv: []const [:0]const u8) void {
     buf[argv.len] = null;
     // A direct child: pkexec refuses to run once orphaned (see
     // launchApplyChild), and the window stays responsive meanwhile.
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) {
         sysSetStatus("Could not start pkexec.");
         return;

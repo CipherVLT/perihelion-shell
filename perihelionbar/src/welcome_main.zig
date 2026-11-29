@@ -12,6 +12,7 @@
 // the same stable, well-understood layer as the bar.
 
 const std = @import("std");
+const spawn = @import("spawn");
 const cli_version = @import("cli_version");
 const gtk = @import("welcome_gtk.zig");
 const logging = @import("logging.zig");
@@ -38,12 +39,6 @@ extern "c" fn exit(code: c_int) noreturn;
 const PollFd = extern struct { fd: c_int, events: i16, revents: i16 };
 extern "c" fn poll(fds: [*]PollFd, nfds: c_ulong, timeout: c_int) c_int;
 const POLLIN: i16 = 0x0001;
-
-// fork() is private inside std.c (same reason noted in main.zig) — bind it
-// ourselves.
-const libc_proc = struct {
-    extern "c" fn fork() c_int;
-};
 
 const O_CREAT: c_int = 0o100;
 const O_TRUNC: c_int = 0o1000;
@@ -257,13 +252,13 @@ fn launchArgv(argv: []const [:0]const u8) void {
         logging.warn("launch: bad argv (len {d})", .{argv.len});
         return;
     }
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) {
         logging.warn("launch: fork failed for {s}", .{argv[0]});
         return;
     }
     if (pid == 0) {
-        const pid2 = libc_proc.fork();
+        const pid2 = spawn.forkChild(.detached);
         if (pid2 == 0) {
             _ = std.c.setsid();
             var buf: [16]?[*:0]const u8 = undefined;
@@ -297,7 +292,7 @@ fn runCaptured(argv: []const [:0]const u8, timeout_ms: i32) ?[]u8 {
     const read_fd = fds[0];
     const write_fd = fds[1];
 
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.owned);
     if (pid < 0) {
         logging.warn("runCaptured: fork failed for {s}", .{argv[0]});
         _ = close(read_fd);
@@ -889,7 +884,7 @@ const KeychronPkexecOutcome = union(enum) {
 /// for the whole polkit round trip and the 1 s poll reaps the child.
 fn keychronSpawnPkexec(argv: []const [:0]const u8) bool {
     if (argv.len == 0 or argv.len > 14) return false;
-    const pid = libc_proc.fork();
+    const pid = spawn.forkChild(.detached);
     if (pid < 0) {
         logging.warn("keychron: fork failed for pkexec", .{});
         return false;
