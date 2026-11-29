@@ -80,9 +80,16 @@ Singleton {
         return "Other";
     }
 
-    // Snapshot the singleton's entries into plain objects. Keeping the
-    // DesktopEntry handle lets us launch with entry.execute(), which applies
-    // the desktop file's own Exec rules (field codes, terminal flag, cwd).
+    // Snapshot the singleton's entries into plain objects: strings only.
+    // These objects end up in the grid's model, which Qt converts to
+    // QVariantMaps holding any QObject inside them as a raw pointer. They
+    // used to carry the DesktopEntry itself (`entry: e`); Quickshell replaces
+    // its DesktopEntry objects whenever it rescans the applications folders,
+    // and the next tile created from the stale map wrapped a deleted QObject:
+    // both crash reports here are exactly that (SIGSEGV in
+    // QObjectWrapper::wrap_slowPath under fromQVariantMap, while incubating a
+    // delegate, right after a desktop-entry rescan). The live entry is looked
+    // up by id when it is needed (entryFor).
     //
     // `force` re-snapshots even after the start-up load: every open of the
     // drawer goes through this so apps installed in the meantime appear.
@@ -121,8 +128,7 @@ Singleton {
                 name: String(e.name || id),
                 icon: Icons.path(String(e.icon || "")),
                 cat: mainCat(cats),
-                keywords: kws,
-                entry: e
+                keywords: kws
             });
         }
 
@@ -322,17 +328,29 @@ Singleton {
 
     // ---- launching --------------------------------------------------------
 
-    function launch(a) {
-        if (!a)
-            return;
+    // The live DesktopEntry for a catalogue item, or null when the app went
+    // away since the snapshot. Looked up at use time, never stored (see load()).
+    function entryFor(a) {
+        if (!a || !a.id)
+            return null;
+        return DesktopEntries.byId(a.id);
+    }
 
-        // Terminal apps: entry.execute() would drop them straight into a
+    function launch(a) {
+        var e = entryFor(a);
+        if (!e) {
+            console.log("APPS launch: no desktop entry for " + (a ? a.id : "?"));
+            return;
+        }
+
+        // Terminal apps: execute() would drop them straight into a
         // non-graphical session on a bare layer-shell surface, so spawn the
-        // user's terminal instead.
-        if (a.entry.runInTerminal) {
-            newProcess("foot", ["-e", "sh", "-c", String(a.entry.execString || a.name)]);
+        // user's terminal instead. execute() applies the desktop file's own
+        // Exec rules (field codes, terminal flag, cwd).
+        if (e.runInTerminal) {
+            newProcess("foot", ["-e", "sh", "-c", String(e.execString || a.name)]);
         } else {
-            a.entry.execute();
+            e.execute();
         }
     }
 

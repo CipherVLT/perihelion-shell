@@ -1710,11 +1710,12 @@ PanelWindow {
                 // The resolved absolute path when the drawer found one;
                 // otherwise the raw theme name (steam_app_N and friends —
                 // the shell's resolver knows those too).
-                var icon = app.icon !== "" ? app.icon : String(app.entry.icon || "");
+                var e = AppModel.entryFor(app);
+                var icon = app.icon !== "" ? app.icon : String((e && e.icon) || "");
                 if (icon !== "")
                     s += "Icon=" + icon + "\n";
-                s += "Exec=" + String(app.entry.execString || app.name) + "\n";
-                s += "Terminal=" + (app.entry.runInTerminal ? "true" : "false") + "\n";
+                s += "Exec=" + String((e && e.execString) || app.name) + "\n";
+                s += "Terminal=" + (e && e.runInTerminal ? "true" : "false") + "\n";
                 return s;
             }
 
