@@ -363,21 +363,14 @@ Singleton {
         // non-graphical session on a bare layer-shell surface, so spawn the
         // user's terminal instead. execute() applies the desktop file's own
         // Exec rules (field codes, terminal flag, cwd).
+        //
+        // Detached, like execute(): a Process child dies with the drawer
+        // (`appdrawer restart`, or the drawer quitting when idle), and a
+        // second terminal app could not start while the first still ran.
         if (e.runInTerminal) {
-            newProcess("foot", ["-e", "sh", "-c", String(e.execString || a.name)]);
+            Quickshell.execDetached(["foot", "-e", "sh", "-c", String(e.execString || a.name)]);
         } else {
             e.execute();
         }
-    }
-
-    Process {
-        id: spawner
-        stdout: StdioCollector {}
-        stderr: StdioCollector {}
-    }
-
-    function newProcess(bin, argv) {
-        spawner.command = [bin].concat(argv);
-        spawner.running = true;
     }
 }

@@ -7,6 +7,8 @@
 //   its DesktopEntry objects on every applications-folder rescan: the next
 //   tile then wrapped a deleted object (both quickshell crash reports).
 // - launch() acts on the entry DesktopEntries holds *now*, looked up by id.
+// - Terminal apps start detached (Quickshell.execDetached), never as a
+//   Process child of the drawer that would die with it.
 // - A reload that finds the same catalogue keeps the same `apps` array, so
 //   the grid's model is not reset and every tile rebuilt on each open (an
 //   open runs load() three or more times); a real change assigns a new one.
@@ -30,6 +32,7 @@ function grabFn(name) {
 
 let entries = [];
 let executed = [];
+let detached = [];
 function entry(id, name, icon) {
     return { id, name, icon, noDisplay: false, categories: ["Utility"], keywords: ["k"],
              runInTerminal: false, execString: id, execute() { executed.push(this); } };
@@ -45,7 +48,7 @@ const scope = {
     _apps: [], ready: false, catalogueSig: "",
     get apps() { return this._apps; },
     set apps(v) { assigns++; this._apps = v; },
-    newProcess() {},
+    Quickshell: { execDetached(argv) { detached.push(argv); } },
     console: { log() {} },
 };
 scope.root = scope;
@@ -79,6 +82,15 @@ check("launch uses the live entry", executed.length === 1 && executed[0] === ent
 entries = [entries[1]];
 fns.launch(item);
 check("launch of a removed app does nothing", executed.length, 1);
+
+// A terminal app: foot, detached, with the entry's command.
+const term = entry("t", "Top", "top");
+term.runInTerminal = true;
+term.execString = "htop";
+entries = [term];
+fns.launch({ id: "t", name: "Top" });
+check("terminal app starts detached in foot",
+      detached.length === 1 && detached[0].join(" ") === "foot -e sh -c htop" && executed.length === 1, true);
 
 // Reloads: start over with a fresh catalogue.
 entries = [entry("a", "Alpha", "alpha"), entry("b", "Beta", "beta")];
