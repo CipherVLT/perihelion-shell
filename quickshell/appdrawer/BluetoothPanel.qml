@@ -221,6 +221,9 @@ Item {
 
     // ---- pairing ---------------------------------------------------------
     property var pairingDevice: null
+    // A pairing run or its settle check is in flight (keeps the drawer from
+    // quitting while idle; see shell.qml).
+    readonly property bool pairBusy: pairProc.running || pairSettle.running
 
     Process {
         id: pairProc

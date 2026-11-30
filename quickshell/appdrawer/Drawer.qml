@@ -66,6 +66,10 @@ PanelWindow {
     // swaybg swap.
     readonly property bool wpBusy: WallpaperModel.applying || WallpaperModel.fetching
                                   || WallhavenSearch.searching || WallhavenSearch.applying
+    // Anything that must finish before the daemon may quit when idle
+    // (shell.qml): wallpaper work, Bluetooth pairing, and the small writers.
+    readonly property bool busy: win.wpBusy || bt.pairBusy || whOpts.saving
+                                 || deskWriter.running || dockPinner.running
 
     // Session actions. loginctl is used rather than systemctl because
     // systemd-logind is what arbitrates suspend against inhibitors; calling

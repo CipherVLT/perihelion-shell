@@ -107,4 +107,24 @@ ShellRoot {
         // swallow every click on the desktop and hold the keyboard grab.
         visible: false
     }
+
+    // Quit after a while closed. The daemon holds ~300 MB (Qt, QML, the GL
+    // stack) for a drawer that is shut almost all the time; `appdrawer`
+    // starts it again on the next Super+A (its cold path), and apps it
+    // launched are detached, so nothing else goes with it. The countdown
+    // starts over each time the drawer closes or the last busy job ends.
+    // PERIHELION_DRAWER_IDLE_SEC overrides the 10 minutes (0 = never quit).
+    readonly property int idleSec: {
+        var v = parseInt(Quickshell.env("PERIHELION_DRAWER_IDLE_SEC"), 10);
+        return isNaN(v) || v < 0 ? 600 : v;
+    }
+
+    Timer {
+        interval: Math.max(1, idleSec) * 1000
+        running: idleSec > 0 && !drawer.visible && !drawer.open && !drawer.busy
+        onTriggered: {
+            console.log("DRAWER idle exit after " + idleSec + " s closed");
+            Qt.quit();
+        }
+    }
 }

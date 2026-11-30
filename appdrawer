@@ -5,8 +5,8 @@
 # ~/.config), else from ~/.config/quickshell/appdrawer as before.
 #
 # Normally this is a single IPC round trip to the already-running daemon, which
-# measures ~25ms. The cold path matters too: if the daemon is not up (crashed,
-# or a keypress lands before the autostart has settled) we start it and then
+# measures ~25ms. The cold path matters too: if the daemon is not up (it quit
+# after 10 minutes closed, see shell.qml, or it crashed) we start it and then
 # open the drawer, so one keypress always does the obvious thing rather than
 # silently doing nothing.
 #
