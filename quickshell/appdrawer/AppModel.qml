@@ -149,6 +149,7 @@ Singleton {
                 + "\u0001" + out[j].cat + "\u0001" + out[j].keywords.join(",") + "\u0002";
         if (ready && sig === catalogueSig && apps.length === out.length)
             return true;
+        Trace.log("apps catalogue replaced n=" + out.length);
         catalogueSig = sig;
         apps = out;
         ready = true;

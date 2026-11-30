@@ -197,6 +197,7 @@ Singleton {
                 lines = null;
                 if (stamp !== "" && stamp === root.stamp && map === null) {
                     // Nothing on disk moved: keep the map, allocate nothing.
+                    Trace.log("icons scan unchanged");
                     root.scanning = false;
                     return;
                 }
@@ -210,6 +211,7 @@ Singleton {
                 root.ready = true;
                 root.scanning = false;
                 gc();
+                Trace.log("icons scan changed entries=" + Object.keys(root.best).length);
                 console.log("ICONS ready entries=" + Object.keys(root.best).length + " theme=" + chain.join(">"));
             }
         }

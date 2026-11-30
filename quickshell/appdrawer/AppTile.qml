@@ -11,6 +11,19 @@ Item {
     signal triggered()
     signal menu()
 
+    // Trace (Trace.qml): when the tile was built, and whether its icon has
+    // stopped loading (drawn, failed, or none to draw). Drawer reads these
+    // for the tiles on screen; both cost nothing while tracing is off.
+    property double tCreated: 0
+    readonly property bool iconSettled: tile.app.icon === "" || icon.status === Image.Ready
+                                        || icon.status === Image.Error
+    Component.onCompleted: {
+        if (!Trace.on)
+            return;
+        tCreated = Date.now();
+        Trace.log("tile created status=" + icon.status + " name=" + JSON.stringify(tile.app.name));
+    }
+
     implicitWidth: Theme.tileWidth
     implicitHeight: Theme.tileHeight
 
@@ -68,6 +81,9 @@ Item {
                 fillMode: Image.PreserveAspectFit
                 sourceSize.width: Theme.iconSize * 2
                 sourceSize.height: Theme.iconSize * 2
+                onStatusChanged: if (Trace.on && status !== Image.Loading)
+                    Trace.log("icon status=" + status + " ms=" + (tile.tCreated > 0 ? Date.now() - tile.tCreated : -1)
+                              + " name=" + JSON.stringify(tile.app.name) + " src=" + source)
 
                 Rectangle {
                     parent: icon.parent

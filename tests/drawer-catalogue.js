@@ -40,6 +40,7 @@ function entry(id, name, icon) {
 let assigns = 0;
 const scope = {
     Icons: { settled: true, path: (n) => (n ? "/icons/" + n + ".svg" : "") },
+    Trace: { on: false, log() {} },
     DesktopEntries: {
         applications: { get values() { return entries; } },
         byId(id) { return entries.find((e) => e.id === id) || null; },

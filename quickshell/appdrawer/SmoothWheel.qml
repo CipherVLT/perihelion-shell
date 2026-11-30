@@ -26,8 +26,11 @@ WheelHandler {
         return flick.originY + Math.max(0, flick.contentHeight - flick.height)
     }
 
-    onWheel: (event) => {
-        const notches = event.angleDelta.y / 120
+    onWheel: (event) => notch(event.angleDelta.y / 120)
+
+    // Positive notches scroll up, as a wheel turned away from you does.
+    // Also driven directly by the drawer's traceScroll() test hook.
+    function notch(notches) {
         if (notches === 0)
             return
         if (!glide.running)

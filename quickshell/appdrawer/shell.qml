@@ -99,7 +99,15 @@ ShellRoot {
         function debug() {
             drawer.debugState()
         }
+
+        // Trace test hook (Trace.qml, tests/drawer-trace.sh): scroll the
+        // open Apps grid from the top to the bottom with wheel notches.
+        function traceScroll() {
+            drawer.traceScroll()
+        }
     }
+
+    Component.onCompleted: drawer.traceBoot()
 
     Drawer {
         id: drawer

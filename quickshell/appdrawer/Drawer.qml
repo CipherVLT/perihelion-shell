@@ -167,6 +167,11 @@ PanelWindow {
         // Rebuild the catalogue on every open so apps installed since the
         // last one show up (DesktopEntries itself is live, but the grid only
         // ever re-read it through AppModel.load()).
+        if (Trace.on) {
+            Trace.t0 = Date.now()
+            Trace.log("open request")
+            tracer.reset()
+        }
         AppModel.refresh()
         resetSearch()
         win.open = true
@@ -225,6 +230,8 @@ PanelWindow {
     }
 
     function closeDrawer() {
+        if (win.open)
+            Trace.log("close")
         win.open = false
         win.powerOpen = ""
         win.optionsOpen = false
@@ -802,7 +809,9 @@ PanelWindow {
                     NumberAnimation { properties: "x,y"; duration: Theme.durScroll; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.curveOut }
                 }
 
-                SmoothWheel { flick: grid; step: Theme.tileHeight }
+                SmoothWheel { id: gridWheel; flick: grid; step: Theme.tileHeight }
+
+                onContentYChanged: if (Trace.on && win.open) tracer.scrolled()
 
                 // A new filter or category swaps the whole model; settle the
                 // new set in with a short fade rather than a hard cut.
@@ -833,6 +842,174 @@ PanelWindow {
                         win.deskApp = app;
                         win.deskOpen = true;
                     }
+                }
+
+                // ---- trace (Trace.qml; inert unless PERIHELION_DRAWER_TRACE=1)
+                // Once per rendered frame while the drawer is open: the first
+                // frame after an open, the frame on which every tile on
+                // screen has its icon, and per scroll how long each tile that
+                // came on screen without its icon waited for it (a tile with
+                // no delegate yet counts as waiting too). Hooked to frames
+                // the window renders anyway, so tracing adds none of its own.
+                Connections {
+                    target: Trace.on ? grid.Window.window : null
+                    function onAfterAnimating() { tracer.frame() }
+                }
+
+                QtObject {
+                    id: tracer
+                    property bool firstFrame: false
+                    property bool firstScreen: false
+                    property double lastFrame: 0
+                    property var seen: ({})      // index -> ms first on screen without its icon
+                    property var onScreen: ({})  // index -> true, last frame
+                    // Per scroll gesture.
+                    property double scrollStart: 0
+                    property real y0: 0
+                    property int frames: 0
+                    property int slow: 0
+                    property double maxFrame: 0
+                    property int shown: 0
+                    property int late: 0
+                    property double maxWait: 0
+                    property double sumWait: 0
+
+                    function reset() {
+                        firstFrame = false;
+                        firstScreen = false;
+                        lastFrame = 0;
+                        seen = {};
+                        onScreen = {};
+                        scrollStart = 0;
+                    }
+
+                    function scrolled() {
+                        if (scrollStart === 0) {
+                            scrollStart = Date.now();
+                            y0 = grid.contentY;
+                            frames = 0; slow = 0; maxFrame = 0;
+                            shown = 0; late = 0; maxWait = 0; sumWait = 0;
+                            Trace.log("scroll start y=" + Math.round(grid.contentY));
+                        }
+                        scrollEnd.restart();
+                    }
+
+                    function frame() {
+                        if (!win.open)
+                            return;
+                        var now = Date.now();
+                        if (!firstFrame) {
+                            firstFrame = true;
+                            Trace.log("frame first");
+                        }
+                        if (scrollStart > 0 && lastFrame > 0 && lastFrame >= scrollStart) {
+                            var dt = now - lastFrame;
+                            frames++;
+                            if (dt > maxFrame) maxFrame = dt;
+                            if (dt > 25) slow++;
+                        }
+                        lastFrame = now;
+                        check(now);
+                    }
+
+                    function check(now) {
+                        if (grid.count === 0 || grid.width <= 0 || !grid.visible)
+                            return;
+                        var perRow = Math.max(1, Math.floor(grid.width / grid.cellWidth));
+                        var top = grid.contentY - grid.originY;
+                        var r0 = Math.max(0, Math.floor(top / grid.cellHeight));
+                        var r1 = Math.floor((top + grid.height - 1) / grid.cellHeight);
+                        var vis = {};
+                        var pending = 0, missing = 0, count = 0;
+                        for (var r = r0; r <= r1; r++) {
+                            for (var c = 0; c < perRow; c++) {
+                                var i = r * perRow + c;
+                                if (i >= grid.count)
+                                    break;
+                                count++;
+                                vis[i] = true;
+                                if (!onScreen[i] && scrollStart > 0)
+                                    shown++;
+                                var it = grid.itemAtIndex(i);
+                                if (it === null || !it.iconSettled) {
+                                    pending++;
+                                    if (it === null)
+                                        missing++;
+                                    if (seen[i] === undefined)
+                                        seen[i] = now;
+                                } else if (seen[i] !== undefined) {
+                                    var w = now - seen[i];
+                                    delete seen[i];
+                                    if (scrollStart > 0) {
+                                        late++;
+                                        sumWait += w;
+                                        if (w > maxWait) maxWait = w;
+                                    }
+                                    Trace.log("tile late idx=" + i + " waited=" + w
+                                              + " built=" + (it.tCreated > 0 ? now - it.tCreated : -1)
+                                              + "ms-ago name=" + JSON.stringify(it.app.name));
+                                }
+                            }
+                        }
+                        for (var k in seen)
+                            if (!vis[k])
+                                delete seen[k];
+                        onScreen = vis;
+                        if (!firstScreen && pending === 0) {
+                            firstScreen = true;
+                            Trace.log("first-screen drawn tiles=" + count);
+                        } else if (pending > 0 && missing > 0 && scrollStart === 0 && !firstScreen) {
+                            // Rare: an open with tiles not even built yet.
+                            Trace.log("first-screen waiting pending=" + pending + " no-delegate=" + missing);
+                        }
+                    }
+                }
+
+                Timer {
+                    id: scrollEnd
+                    interval: 400
+                    onTriggered: {
+                        var t = tracer;
+                        // Tiles still waiting when the scroll settles count
+                        // with their wait so far.
+                        var still = 0;
+                        for (var k in t.seen) {
+                            still++;
+                            var w = Date.now() - t.seen[k];
+                            if (w > t.maxWait) t.maxWait = w;
+                        }
+                        Trace.log("scroll end y=" + Math.round(t.y0) + "->" + Math.round(grid.contentY)
+                                  + " ms=" + (Date.now() - t.scrollStart - interval)
+                                  + " frames=" + t.frames + " slow>25ms=" + t.slow
+                                  + " maxFrame=" + t.maxFrame
+                                  + " newTiles=" + t.shown + " lateTiles=" + t.late
+                                  + " stillWaiting=" + still
+                                  + " maxWait=" + t.maxWait
+                                  + " meanWait=" + (t.late > 0 ? Math.round(t.sumWait / t.late) : 0));
+                        t.scrollStart = 0;
+                    }
+                }
+
+                // Test hook (IPC traceScroll): jump to the top, then turn the
+                // wheel one notch every 120 ms (a brisk spin) to the bottom,
+                // through the same SmoothWheel path a mouse takes.
+                Timer {
+                    id: traceScroller
+                    interval: 120
+                    repeat: true
+                    onTriggered: {
+                        if (grid.contentY >= gridWheel.maxY() - 1 && !gridWheel.glide.running) {
+                            stop();
+                            Trace.log("traceScroll done");
+                            return;
+                        }
+                        gridWheel.notch(-1);
+                    }
+                }
+                Timer {
+                    id: traceScrollDelay
+                    interval: 600
+                    onTriggered: traceScroller.start()
                 }
 
                 Text {
@@ -1890,6 +2067,22 @@ PanelWindow {
     // `t` drives the slide offset, and panelH decides how much of it is on
     // screen. A wrong panelH puts the panel behind the bar, which looks
     // identical to "the drawer is broken" in a screenshot.
+    // Trace: the daemon's QML is up (a cold open's first mark after the
+    // process start).
+    function traceBoot() {
+        Trace.log("boot qml-loaded")
+    }
+
+    // Test hook for the IPC call traceScroll (shell.qml); see traceScroller.
+    function traceScroll() {
+        if (!win.open || win.tab !== "apps")
+            return
+        traceScroller.stop()
+        grid.positionViewAtBeginning()
+        Trace.log("traceScroll from top")
+        traceScrollDelay.restart()
+    }
+
     function debugState() {
         console.log("DRAWER-STATE"
             + " open=" + win.open
