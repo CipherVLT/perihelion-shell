@@ -80,6 +80,9 @@ Rectangle {
             // Deliberately no cache: switching tabs should not re-decode 4K
             // JPEGs, and these fill far more cache than they are worth.
             cache: false
+            // Trace (Trace.qml): when each thumbnail lands or is dropped.
+            onStatusChanged: if (Trace.on && status !== Image.Loading)
+                Trace.log("thumb status=" + status + " name=" + JSON.stringify(root.wp.name))
             smooth: true
             mipmap: false
         }

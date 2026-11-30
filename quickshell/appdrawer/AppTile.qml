@@ -13,10 +13,12 @@ Item {
 
     // Trace (Trace.qml): when the tile was built, and whether its icon has
     // stopped loading (drawn, failed, or none to draw). Drawer reads these
-    // for the tiles on screen; both cost nothing while tracing is off.
+    // for the tiles on screen. With tracing off iconSettled short-circuits
+    // on Trace.on, so the binding never depends on (or re-runs for) the
+    // icon's status.
     property double tCreated: 0
-    readonly property bool iconSettled: tile.app.icon === "" || icon.status === Image.Ready
-                                        || icon.status === Image.Error
+    readonly property bool iconSettled: Trace.on && (tile.app.icon === "" || icon.status === Image.Ready
+                                                     || icon.status === Image.Error)
     Component.onCompleted: {
         if (!Trace.on)
             return;

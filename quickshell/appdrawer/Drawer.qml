@@ -831,6 +831,8 @@ PanelWindow {
                 SmoothWheel { id: gridWheel; flick: grid; step: Theme.tileHeight }
 
                 onContentYChanged: if (Trace.on && win.open) tracer.scrolled()
+                onWidthChanged: if (Trace.on) Trace.log("grid width=" + width)
+                onHeightChanged: if (Trace.on) Trace.log("grid height=" + height)
 
                 // A new filter or category swaps the whole model; settle the
                 // new set in with a short fade rather than a hard cut.
