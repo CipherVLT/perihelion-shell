@@ -22,6 +22,12 @@ PanelWindow {
         left: true
         right: true
     }
+    // Full screen width even before the compositor's first configure. Every
+    // warm open traced rebuilding every tile of both grids (and reloading
+    // their images); a window that comes back from an unmap narrower than
+    // the screen for a moment does exactly that, so the panel below takes
+    // the screen's width instead of the window's.
+    implicitWidth: screen.width
     implicitHeight: screen.height
     color: "transparent"
     focusable: true
@@ -277,7 +283,8 @@ PanelWindow {
     Rectangle {
         id: panel
 
-        width: parent.width
+        // The screen's width, not the window's: see implicitWidth above.
+        width: win.screen ? win.screen.width : parent.width
         height: win.panelH
         // Rest on top of the bar rather than the screen bottom: the bar is
         // layer Top and we are Overlay, so a panel flush with the screen edge
