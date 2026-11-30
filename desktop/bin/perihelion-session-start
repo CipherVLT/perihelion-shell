@@ -12,8 +12,12 @@
 #   notifications (mako, unless something already owns the name)
 #   password prompts (the MATE polkit agent, wherever the distro puts it)
 #   wallpaper, Perihelion Bar + dock (perihelion-bar-start),
-#   Perihelion Shell, the app drawer daemon, the idle lock (swayidle),
-#   the night light (only does something when switched on in Settings)
+#   Perihelion Shell, the idle lock (swayidle), the night light (only
+#   does something when switched on in Settings)
+#
+# The app drawer is not started here: `appdrawer` (Super+A) starts its
+# Quickshell daemon on first use and the daemon quits after 10 minutes
+# closed, so it holds no memory while unused. Only its presence is logged.
 #
 # Log: ${PERIHELIONBAR_LOG_DIR:-~/.config/perihelionbar-config/logs}/perihelion-session-start/trace.log
 set -u
@@ -112,7 +116,12 @@ piece bar '^(\S*/)?perihelion-bar( |$)' perihelion-bar-start
 # the daemon runs without arguments ("perihelion-shell glance toggle" is a
 # short-lived client), so match the whole command line.
 piece shell '^(\S*/)?perihelion-shell$' perihelion-shell
-piece appdrawer 'quickshell .*appdrawer' appdrawer start
+if have appdrawer; then
+    log "on demand: appdrawer (starts on the first Super+A)"
+else
+    log "missing appdrawer: appdrawer is not installed"
+    missing+=(appdrawer)
+fi
 piece idle-lock '^(\S*/)?swayidle( |$)' swayidle -w timeout 600 perihelion-lock before-sleep perihelion-lock
 piece nightlight '^(\S*/)?wlsunset( |$)' perihelion-nightlight
 

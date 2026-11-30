@@ -149,12 +149,14 @@ log=${home}/.config/perihelionbar-config/logs/perihelion-session-start/trace.log
 
 step "perihelion-session-start: first run starts every piece once"
 start
-check wait_starts 9
+check wait_starts 8
 for p in dbus-update-activation-environment mako perihelion-wallpaper perihelion-bar-start perihelion-shell \
-    appdrawer swayidle perihelion-nightlight polkit-agent; do
+    swayidle perihelion-nightlight polkit-agent; do
     check test "$(count "/${p} ")" -eq 1
 done
-check grep -q '/appdrawer start$' "${t}/started"
+sleep 0.3
+check test "$(count '/appdrawer ')" -eq 0
+check grep -q 'on demand: appdrawer' "${log}"
 check grep -q 'done: started' "${log}"
 
 step "second run: everything is running, nothing starts again (dbus env is refreshed)"
@@ -162,7 +164,7 @@ step "second run: everything is running, nothing starts again (dbus env is refre
 start
 sleep 0.5
 check test "$(grep -vc '/dbus-update-activation-environment ' "${t}/started")" -eq 0
-check grep -q 'started nothing; already running notifications polkit wallpaper bar shell appdrawer idle-lock nightlight' "${log}"
+check grep -q 'started nothing; already running notifications polkit wallpaper bar shell idle-lock nightlight' "${log}"
 
 step "only what stopped is started again"
 rm -f "${procs}/perihelion-shell" "${procs}/swayidle"
@@ -185,7 +187,7 @@ check test ! -s "${t}/started"
 check grep -q 'another perihelion-session-start is running' "${log}"
 exec 8>&-
 start
-check wait_starts 9
+check wait_starts 8
 sleep 0.3
 check test "$(count '/perihelion-bar-start ')" -eq 1
 
@@ -199,7 +201,7 @@ echo "\$0 \$*" >> "${t}/started"
 exec sleep 30
 EOF
 start
-check wait_starts 9
+check wait_starts 8
 lock_free() { flock -n "${rt}/perihelion-session-start-$(id -u).lock" true; }
 check lock_free
 
@@ -207,7 +209,7 @@ step "another notification daemon owns the name: mako is not started"
 rm -f "${procs}"/* && : > "${t}/started"
 touch "${t}/notif-owned"
 start
-check wait_starts 8
+check wait_starts 7
 sleep 0.3
 check test "$(count '/mako ')" -eq 0
 

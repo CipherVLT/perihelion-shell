@@ -61,7 +61,7 @@ The programs land in `~/.local/bin`. The installer does more than this (scripts,
 
 Log in with **Perihelion (MangoWM)** (`/usr/share/wayland-sessions/perihelion.desktop`). It runs `perihelion-session`, which copies Perihelion's Mango config from `/usr/share/perihelion/mango/` into `~/.config/mango` when you have none yet (an existing config is never touched), then starts Mango. The stock **Mango** session stays on the list.
 
-`~/.config/mango/cfg/autostart.conf` holds one line, `exec_once=perihelion-session-start`. It starts each piece once and skips what is already running: notifications, the password prompt agent, the wallpaper, the bar and dock, the desktop widgets, the app drawer, the idle lock and the night light. Run it again to bring back anything that stopped; it logs to `~/.config/perihelionbar-config/logs/perihelion-session-start/trace.log`.
+`~/.config/mango/cfg/autostart.conf` holds one line, `exec_once=perihelion-session-start`. It starts each piece once and skips what is already running: notifications, the password prompt agent, the wallpaper, the bar and dock, the desktop widgets, the idle lock and the night light. The app drawer isn't started with the session: `Super + A` starts it and it quits after 10 minutes closed, so it uses no memory while you're not using it (`PERIHELION_DRAWER_IDLE_SEC` changes the 10 minutes; 0 keeps it running). Run it again to bring back anything that stopped; it logs to `~/.config/perihelionbar-config/logs/perihelion-session-start/trace.log`.
 
 `perihelion-bar --version` prints the version and commit, for example `perihelion-bar 0.1.0-dev (20034aa)`.
 
