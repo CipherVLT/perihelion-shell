@@ -229,6 +229,15 @@ PanelWindow {
         search.forceActiveFocus()
     }
 
+    // Wallpaper thumbnails load only once the Wallpapers tab has been shown
+    // during this open, and are dropped when the drawer unmaps. Until then
+    // the hidden grid decodes nothing, so a cold or warm open on Apps has
+    // the image thread to itself for the icons (it used to wait ~1.6 s
+    // behind a screenful of 4K wallpaper decodes it never showed).
+    property bool wpThumbs: false
+    readonly property bool wpWanted: win.visible && win.showingWallpapers
+    onWpWantedChanged: if (wpWanted) wpThumbs = true
+
     function closeDrawer() {
         if (win.open)
             Trace.log("close")
@@ -245,7 +254,10 @@ PanelWindow {
     Timer {
         id: collapseTimer
         interval: Theme.durLeave + 20
-        onTriggered: if (!win.open) win.visible = false
+        onTriggered: if (!win.open) {
+            win.visible = false
+            win.wpThumbs = false
+        }
     }
 
     // Dim the desktop behind the drawer.
@@ -1067,6 +1079,7 @@ PanelWindow {
                 delegate: WallpaperTile {
                     required property var modelData
                     wp: modelData
+                    loadThumb: win.wpThumbs
                     active: WallpaperModel.isCurrent(modelData.path)
                     onPicked: (path) => WallpaperModel.apply(path)
                 }

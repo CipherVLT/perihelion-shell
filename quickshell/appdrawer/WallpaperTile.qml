@@ -13,6 +13,11 @@ Rectangle {
     // Wallpaper record: { path, name }
     required property var wp
     property bool active: false
+    // False keeps the thumbnail unloaded (Drawer's wpThumbs): the grid sits
+    // hidden behind the Apps tab with its delegates alive, and decoding its
+    // 4K originals there would queue ahead of the app icons on Qt's one
+    // image-loading thread.
+    property bool loadThumb: true
 
     signal picked(string path)
 
@@ -60,7 +65,7 @@ Rectangle {
             // encodeURI, not raw concatenation: every one of these filenames has
             // spaces in it, and a file:// URL with a bare space is rejected
             // rather than decoded, which shows as an empty tile.
-            source: "file://" + encodeURI(root.wp.path)
+            source: root.loadThumb ? "file://" + encodeURI(root.wp.path) : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             // Decode at tile size (2x for HiDPI), not the 4K original: a full
