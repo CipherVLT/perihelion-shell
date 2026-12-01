@@ -176,5 +176,36 @@ NVIDIA_DRIVER_FILE=${work}/no-nvidia
 reset_lists; install_mango_config "${C}" >/dev/null 2>&1 || true
 check grep -qx 'border_radius=7' "${AP}"          # yours: kept (OPT_YES keeps a changed file)
 
+echo "== theme lines in a kitty.conf / btop.conf you kept: asked once, default no, one line"
+K="${C}/kitty/kitty.conf" BT="${C}/btop/btop.conf"
+printf 'font_size 12\n' > "${K}"
+printf '#* mine\ncolor_theme = "eh-matugen"\ntheme_background = false\n' > "${BT}"
+reset_lists; offer_kitty_colors "${K}" >/dev/null; offer_btop_theme "${BT}" >/dev/null
+check grep -qx 'font_size 12' "${K}"
+check test "$(wc -l < "${K}")" -eq 1                       # --yes: default no, nothing added
+check grep -qx 'color_theme = "eh-matugen"' "${BT}"
+check test "${#WARNINGS[@]}" -eq 2                          # ...but both say how to switch
+check test -z "$(answer_get theme:btop-color-theme)"        # --yes is no answer: not remembered
+ask_yes() { return 0; }                                     # you answer yes
+reset_lists; offer_kitty_colors "${K}" >/dev/null; offer_btop_theme "${BT}" >/dev/null
+check grep -qx 'globinclude perihelion-colors.conf' "${K}"
+check grep -qx 'font_size 12' "${K}"
+check grep -qx 'color_theme = "perihelion"' "${BT}"
+check grep -qx 'theme_background = false' "${BT}"          # the rest of btop.conf as it was
+check grep -qx '#\* mine' "${BT}"
+check test "${#CONFIGS_WRITTEN[@]}" -eq 2
+before=$(sha256sum "${K}" "${BT}")
+ask_yes() { echo "asked again: $1" >&2; return 1; }        # already wired: no question at all
+reset_lists; offer_kitty_colors "${K}"; offer_btop_theme "${BT}"
+check test "$(sha256sum "${K}" "${BT}")" = "${before}"
+printf 'color_theme = "nord"\n' > "${BT}"
+OPT_YES=0
+reset_lists; offer_btop_theme "${BT}" 2>/dev/null           # you answer no: remembered
+check test "$(answer_get theme:btop-color-theme)" = no
+ask_yes() { echo "asked again: $1" >&2; fails=1; return 1; }
+reset_lists; offer_btop_theme "${BT}"
+check grep -qx 'color_theme = "nord"' "${BT}"
+OPT_YES=1
+
 (( fails )) && echo "configs-test: FAILED" || echo "configs-test: all passed"
 exit "${fails}"

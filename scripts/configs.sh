@@ -131,6 +131,43 @@ seed_config() {
     CONFIGS_WRITTEN+=("${dest/#"$HOME"/\~}")
 }
 
+# A kitty.conf or btop.conf you kept can stop the wallpaper colors from
+# showing: kitty.conf without the perihelion-colors.conf include, btop.conf
+# naming another color_theme. perihelion-theme only notes that in its log;
+# here you are asked once whether to change that one line. The default is
+# no, so --yes never edits a file of yours; "no" is remembered.
+offer_kitty_colors() { # KITTY_CONF
+    local file=$1 shown=${1/#"$HOME"/\~} key=theme:kitty-include
+    [[ -f ${file} ]] || return 0
+    grep -qE '^[[:space:]]*(glob)?include[[:space:]]+[^[:space:]]*perihelion-colors\.conf' "${file}" && return 0
+    [[ $(answer_get "${key}") == no ]] && return 0
+    if ask_yes "${shown} does not load the wallpaper colors. Add  globinclude perihelion-colors.conf  at its end (the rest stays as it is)?" n; then
+        backup_file "${file}"
+        printf '\n# Colors that follow the wallpaper (perihelion-theme). Delete to keep your own.\nglobinclude perihelion-colors.conf\n' >> "${file}"
+        CONFIGS_WRITTEN+=("${shown} (one line added)")
+    else
+        (( OPT_YES )) || answer_set "${key}" no
+        warn "kitty keeps its own colors; add  globinclude perihelion-colors.conf  to ${shown} to follow the wallpaper"
+    fi
+}
+
+offer_btop_theme() { # BTOP_CONF
+    local file=$1 shown=${1/#"$HOME"/\~} key=theme:btop-color-theme cur
+    [[ -f ${file} ]] || return 0
+    cur=$(sed -n 's/^[[:space:]]*color_theme[[:space:]]*=[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "${file}" | tail -n 1)
+    [[ -n ${cur} ]] || return 0
+    case "${cur##*/}" in perihelion | perihelion.theme) return 0 ;; esac
+    [[ $(answer_get "${key}") == no ]] && return 0
+    if ask_yes "${shown} uses btop theme \"${cur}\". Switch that one line to \"perihelion\" so btop follows the wallpaper?" n; then
+        backup_file "${file}"
+        sed -i 's/^\([[:space:]]*color_theme[[:space:]]*=[[:space:]]*\).*$/\1"perihelion"/' "${file}"
+        CONFIGS_WRITTEN+=("${shown} (color_theme)")
+    else
+        (( OPT_YES )) || answer_set "${key}" no
+        warn "btop keeps theme \"${cur}\"; pick perihelion in btop (Esc > Options) to follow the wallpaper"
+    fi
+}
+
 font_path() {
     local f
     # /usr/local/share/fonts: where the PikaOS path puts the Nerd Fonts download.
@@ -159,6 +196,8 @@ install_configs() {
     place_config "${d}/config/kitty/kitty.conf" "${cfg}/kitty/kitty.conf"
     place_system_config "${d}/config/kitty/kitty-system.conf" /etc/xdg/kitty/kitty.conf
     place_config "${d}/config/btop/btop.conf" "${cfg}/btop/btop.conf"
+    offer_kitty_colors "${cfg}/kitty/kitty.conf"
+    offer_btop_theme "${cfg}/btop/btop.conf"
     place_config "${d}/config/gtk/settings.ini" "${cfg}/gtk-3.0/settings.ini"
     place_config "${d}/config/gtk/settings.ini" "${cfg}/gtk-4.0/settings.ini"
     place_config "${d}/config/qt6ct/qt6ct.conf" "${cfg}/qt6ct/qt6ct.conf"
