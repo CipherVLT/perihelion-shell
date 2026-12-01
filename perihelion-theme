@@ -1264,9 +1264,16 @@ def kitty_colors(t):
         ("color1", red), ("color9", ok_band(hsl_lighten(red, 10.0), 0.74, 0.86)),
         ("color2", g("secondary_fixed_dim", g("secondary"))), ("color10", g("secondary_fixed", g("secondary"))),
         ("color3", g("primary_fixed_dim", g("primary"))), ("color11", g("primary_fixed", g("primary"))),
-        ("color4", g("on_primary_fixed_variant", g("primary"))), ("color12", g("primary")),
-        ("color5", g("on_secondary_fixed_variant", g("secondary"))), ("color13", g("secondary")),
-        ("color6", g("on_tertiary_fixed_variant", g("tertiary"))), ("color14", g("tertiary")),
+        # 4-6 keep the template's hues but are lifted to read on the dark
+        # background: distro logos (Arch and CachyOS draw in 36 = color6,
+        # Fedora in 34) and `ls` directories were a dark tone on a dark
+        # terminal.
+        ("color4", ok_band(g("on_primary_fixed_variant", g("primary")), 0.62, 0.76, 0.06, 0.16)),
+        ("color12", g("primary")),
+        ("color5", ok_band(g("on_secondary_fixed_variant", g("secondary")), 0.62, 0.76, 0.06, 0.16)),
+        ("color13", g("secondary")),
+        ("color6", ok_band(g("on_tertiary_fixed_variant", g("tertiary")), 0.62, 0.76, 0.06, 0.16)),
+        ("color14", g("tertiary")),
         ("color7", g("on_surface_variant", c["subtext0"])), ("color15", g("on_surface", c["text"])),
         ("mark1_foreground", g("on_primary_fixed", c["base"])), ("mark1_background", g("primary_fixed", g("primary"))),
         ("mark2_foreground", g("on_secondary_fixed", c["base"])), ("mark2_background", g("secondary_fixed", g("secondary"))),
@@ -1747,20 +1754,17 @@ def main(argv=None):
             accents = [a for a in PRESETS[preset]["default"] if a in names][:3]
         theme = build_theme(preset, accents, tint if tint_on else None)
     flavor = preset[len("catppuccin-"):] if preset.startswith("catppuccin-") else preset
-    # The terminal (and so fastfetch) is Material from the wallpaper in both
-    # styles: matugen, dark, with the chosen scheme
-    # (Content by default; Fruit salad gives a red OS section).
-    if theme["flavor"] != "material" and kind and matugen_bin():
-        try:
-            theme["md"] = theme["md_term"] = run_matugen(kind, value, scheme, "dark")
-        except (RuntimeError, ValueError):
-            pass
-    # A light theme still gets a dark terminal: its own dark Material scheme.
-    if theme.get("light") and "md_term" not in theme and kind and matugen_bin():
+    # The terminal (and so fastfetch, which names terminal colors) follows
+    # the chosen style like everything else: Material You's own roles, or
+    # tones of the palette's accents on its darkest shade (terminal_md).
+    # A palette never runs matugen, so switching Material You -> palette
+    # leaves no Material colors anywhere. A light Material scheme still
+    # gets a dark terminal: the same wallpaper's dark scheme.
+    if theme["flavor"] == "material" and theme.get("light") and kind:
         try:
             theme["md_term"] = run_matugen(kind, value, scheme, "dark")
-        except (RuntimeError, ValueError):
-            pass
+        except (RuntimeError, ValueError) as e:
+            log(f"terminal: no dark Material scheme ({e}); using tones of the accents")
     theme["wall_L"] = mean_lightness(pixels) if pixels else None
 
     if args.dry_run:
@@ -1844,6 +1848,10 @@ def main(argv=None):
         if write(os.path.join(kitty_dir, "perihelion-colors.conf"), kitty_colors(theme)):
             changed.append("terminal")
             signal_procs(("kitty",), signal.SIGUSR1)
+        kconf = read(os.path.join(kitty_dir, "kitty.conf"))
+        if kconf is not None and not re.search(r"(?m)^[ \t]*(glob)?include[ \t]+\S*perihelion-colors\.conf", kconf):
+            log("kitty: kitty.conf does not include perihelion-colors.conf, so the terminal "
+                "keeps its own colors (add: globinclude perihelion-colors.conf)")
 
     # The login screen: same picture, same colors (Perihelion's helper; it
     # does nothing for someone who may not change the shared greeter).

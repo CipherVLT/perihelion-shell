@@ -498,5 +498,74 @@ try:
 finally:
     shutil.rmtree(tmp)
 
+# Switching styles: Material You -> palette -> Material You. A palette run
+# never calls matugen, every target (the terminal and fastfetch's colors
+# included) changes, and coming back gives byte-for-byte the same files.
+tmp = tempfile.mkdtemp()
+try:
+    fb = os.path.join(tmp, "fakebin")
+    os.makedirs(fb)
+    calls = os.path.join(tmp, "matugen-calls")
+    roles = {"primary": "#d0bcff", "secondary": "#ccc2dc", "tertiary": "#efb8c8", "surface": "#141218",
+             "on_surface": "#e6e0e9", "error": "#f2b8b5", "surface_container": "#211f26",
+             "surface_container_lowest": "#0f0d13", "outline": "#938f99",
+             "on_tertiary_fixed_variant": "#633b48", "on_primary_fixed_variant": "#4f378b",
+             "on_secondary_fixed_variant": "#4a4458"}
+    with open(os.path.join(fb, "matugen"), "w", encoding="utf-8") as f:
+        f.write(f'#!/bin/sh\necho "$*" >> "{calls}"\ncat <<\'J\'\n' + json.dumps({"colors": {
+            r: {"dark": {"color": h}, "default": {"color": h}, "light": {"color": "#ffffff"}}
+            for r, h in roles.items()}}) + "\nJ\n")
+    os.chmod(os.path.join(fb, "matugen"), 0o755)
+    saved_path = os.environ["PATH"]
+    os.environ["PATH"] = fb + os.pathsep + saved_path
+    home = os.path.join(tmp, "home")
+    for d in ("kitty", "btop/themes", "perihelionbar", "fastfetch"):
+        os.makedirs(os.path.join(home, ".config", d))
+    shutil.copy(os.path.join(ROOT, "desktop", "config", "fastfetch", "config.jsonc"),
+                os.path.join(home, ".config", "fastfetch", "config.jsonc"))
+    targets = ("perihelionbar/matugen.json", "kitty/perihelion-colors.conf",
+               "btop/themes/perihelion.theme", "fastfetch/config.jsonc")
+
+    def style(name):
+        with open(os.path.join(home, ".config", "perihelionbar", "theme"), "w") as f:
+            f.write(f"style={name}\npalette=catppuccin-auto\ntint=on\naccent=wallpaper\n"
+                    "scheme=scheme-content\nmode=dark\nglass=on\n")
+        open(calls, "w").close()
+        r = run(home, "--color", "#3a4a8c", "--force")
+        if r.returncode:
+            print(r.stderr)
+        return {t: pt.read(os.path.join(home, ".config", t)) for t in targets}, pt.read(calls)
+
+    m1, m1_calls = style("material")
+    p1, p1_calls = style("catppuccin")
+    m2, _ = style("material")
+    p2, _ = style("catppuccin")
+    check(m1_calls.count("color hex") >= 1, "switch: Material You runs matugen")
+    check(p1_calls == "", f"switch: a palette run never calls matugen ({p1_calls.strip()!r})")
+    check("Material You" in m1["kitty/perihelion-colors.conf"] and roles["primary"] in m1["kitty/perihelion-colors.conf"],
+          "switch: Material You's terminal is matugen's")
+    pk = p1["kitty/perihelion-colors.conf"]
+    check("Catppuccin" in pk and not any(h in pk for h in roles.values()),
+          "switch: the palette's terminal has no Material color left")
+    mj = json.loads(p1["perihelionbar/matugen.json"])
+    check("card_bg_opacity" not in mj and mj["border_color"] != roles["primary"],
+          "switch: the bar's colors and card opacity go back to the palette's")
+    check(all(m1[t] != p1[t] for t in targets if t != "fastfetch/config.jsonc"),
+          "switch: bar, terminal and btop all change with the style")
+    check(m1 == m2 and p1 == p2, "switch: Material -> palette -> Material leaves byte-identical files")
+    with open(os.path.join(home, ".config", "kitty", "kitty.conf"), "w") as f:
+        f.write("font_size 12\n")
+    r = run(home, "--color", "#8c3a4a", "--force")
+    check("kitty.conf does not include perihelion-colors.conf" in r.stderr,
+          "kitty: a kitty.conf without the include is reported")
+    with open(os.path.join(home, ".config", "kitty", "kitty.conf"), "w") as f:
+        f.write("font_size 12\nglobinclude perihelion-colors.conf\n")
+    r = run(home, "--color", "#4a8c3a", "--force")
+    check("kitty" not in r.stderr and "signal SIGUSR1 kitty" in open(os.path.join(home, "sandbox.log")).read(),
+          "kitty: with the include, no note, and open terminals are told (SIGUSR1)")
+    os.environ["PATH"] = saved_path
+finally:
+    shutil.rmtree(tmp)
+
 print(f"\n{failures} failure(s)")
 sys.exit(1 if failures else 0)

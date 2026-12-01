@@ -2121,7 +2121,7 @@ fn buildThemeRows(group: *gtk.AdwPreferencesGroup) void {
     buildThemeTintRow(group);
     buildThemeGlassRow(group);
     buildThemeComboRow(group, "Accent colors", "Palette only: the three accents for highlights and the visualizer wave, the ones closest to the wallpaper's colors, or the palette's own.", &THEME_ACCENT_LABELS, &THEME_ACCENT_CHOICES, live_theme_accent, &onThemeAccentChanged);
-    buildThemeComboRow(group, "Matugen color scheme", "The palette matugen derives from the wallpaper: Material You's colors, and in both styles the terminal's (fastfetch sections). Fruit salad gives a red OS section.", &MATUGEN_TYPE_LABELS, &MATUGEN_TYPE_CHOICES, live_theme_scheme, &onMatugenTypeChanged);
+    buildThemeComboRow(group, "Matugen color scheme", "The scheme matugen derives from the wallpaper for Material You: the bar, the terminal and fastfetch's sections. Fruit salad gives a red OS section.", &MATUGEN_TYPE_LABELS, &MATUGEN_TYPE_CHOICES, live_theme_scheme, &onMatugenTypeChanged);
     buildThemeComboRow(group, "Theme mode", "Dark or Light for app windows and Perihelion Settings, whatever the wallpaper or palette (Material You: its scheme too). Auto picks from how light the wallpaper is.", &THEME_MODE_LABELS, &THEME_MODE_CHOICES, live_theme_mode, &onThemeModeChanged);
 }
 
