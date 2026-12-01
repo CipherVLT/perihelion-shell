@@ -117,12 +117,64 @@ Installed copies of `perihelion-theme` look in `/usr/share/perihelion/palettes`
 `theme/palettes/` there (Perihelion's `build/install-perihelionbar.sh`); a git
 checkout finds `theme/palettes/` next to the script.
 
+## How a palette follows the wallpaper ("auto" and "From the wallpaper")
+
+1. The wallpaper path comes from `~/.config/perihelion/wallpaper`, the file
+   `perihelion-wallpaper` writes and starts swaybg from, so the colors and the
+   picture on screen have one source. (swaybg's `-c #24273a` is only the
+   letterbox color behind `-m fill`; it is not a theme input.)
+2. It is read as a 96 px thumbnail. Flavor "auto" goes by its mean OKLab
+   lightness: Latte from 0.76, Frappé from 0.58, Macchiato from 0.38, else
+   Mocha (Gruvbox and Rosé Pine "auto" the same way).
+3. Accents: every pixel with OKLCh chroma 0.045 or more votes, weighted by
+   its chroma, for the palette accent nearest in hue (a vivid pixel prefers a
+   vivid accent). The three accents with the most votes, at least 35° apart
+   (then 20°), become accent 1 / 2 / 3; a wallpaper with fewer distinct colors
+   fills the rest from the palette's defaults (Catppuccin: blue, pink, yellow...).
+4. Wallpaper tint: the backgrounds and text move toward the winning accent's
+   real hue in the picture, by how colorful the picture is (0 to 1). A vivid
+   wallpaper gives a clearly tinted bar; a nearly grey one keeps the palette's
+   own neutrals.
+5. Fallbacks: an image that can't be read, or a grey one (almost no votes),
+   uses the palette's own accents and no tint. "The palette's own" accents
+   skip steps 3 and 4.
+
 ## The terminal and fastfetch
 
-The terminal's palette is Material from the wallpaper in
-both styles (matugen, dark, the chosen scheme: Content by default), laid out as a
-matugen kitty template: color1 = base16 base08 darkened 20, color2/3 =
-secondary/tertiary fixed-dim, color4-6 their dark tones. fastfetch keeps
-Veyl OS's layout, which names terminal colors (OS 31, WM 32, PC and after 33,
-the Fedora logo 34/37), so it follows the wallpaper through kitty. Without
-matugen, tones of the theme's three accents stand in.
+The terminal follows the chosen style like everything else. Material You:
+matugen's own roles for the wallpaper (a light scheme still gets the same
+wallpaper's dark scheme for the terminal). A palette: tones of its three
+accents on its darkest shade, and matugen does not run at all, so switching
+Material You -> palette -> Material You leaves no colors of the other behind.
+Both are laid out like a matugen kitty template: color1 = base16 base08 (or
+accent 1) held bright enough to read, color2/3 = secondary/primary fixed-dim,
+color4-6 the template's dark tones lifted to read on the dark background
+(distro logos: Arch and CachyOS draw in 36, Fedora in 34/37). fastfetch keeps
+Veyl OS's layout, which names terminal colors (OS 31, WM 32, PC and after 33),
+so it follows the wallpaper through kitty: there are no colors in its
+config.jsonc to rewrite.
+
+## Every output, and how it reloads
+
+`perihelion-theme` is the one routine every path runs: Perihelion Settings
+(Style, Palette, Matugen scheme, Mode...), the wallpaper picker
+(Super+Shift+W, the app drawer, `perihelion-wallpaper`) and login. Runs take
+a lock, so they never overlap; each file is written to a temporary name and
+renamed into place, and only rewritten when its content changes.
+
+| Output | Read by | Reload |
+|---|---|---|
+| `~/.config/perihelionbar/matugen.json` | bar, dock, desktop cards, Glance, app drawer, lock screen | SIGUSR1 to the bar and shell; the drawer watches the file; the lock screen reads it when it locks |
+| `~/.config/kitty/perihelion-colors.conf` | kitty (`globinclude` in kitty.conf), so fastfetch | SIGUSR1 to kitty |
+| `~/.config/btop/themes/perihelion.theme` | btop when btop.conf has `color_theme = "perihelion"` | SIGUSR2 to btop |
+| `~/.config/mango/colors.conf` | Mango's borders | `mmsg dispatch reload_config` |
+| `~/.config/gtk-{3,4}.0/perihelion-glass.css` | GTK windows (Mango) | gtk-theme round trip |
+| fuzzel.ini `[colors]`, Strata, cava, mako, cmatrix | each program | cava SIGUSR2, `makoctl reload`, next start |
+
+Your own files are never overwritten: btop.conf, kitty.conf and a gtk.css of
+yours are only read. When one of them keeps the colors from showing (btop.conf
+naming another theme, kitty.conf without the include), the run says so in the
+log. The installer asks before changing the one line involved.
+
+Problems are written to `~/.local/state/perihelionbar/theme.log`, one line
+with the reason, plus one summary line per run.

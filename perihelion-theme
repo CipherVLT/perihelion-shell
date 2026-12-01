@@ -15,13 +15,15 @@ spot, vibrant, ...). Either way the colors go everywhere the shell draws:
   ~/.config/fastfetch/config.jsonc      the distro logo, section headers and values
   ~/.config/kitty/perihelion-colors.conf   the terminal itself (live, SIGUSR1)
   ~/.config/cava/config                 terminal cava's gradient (live, SIGUSR2)
-  ~/.config/btop/themes/perihelion.theme   btop (btop.conf picks "perihelion")
+  ~/.config/btop/themes/perihelion.theme   btop (btop.conf picks "perihelion"; live, SIGUSR2)
   ~/.config/perihelion/cmatrix-color    cmatrix's color (Perihelion's wrapper)
   ~/.config/mako/config                 notifications (Mango), reloaded live
   ~/.config/gtk-{3,4}.0/perihelion-glass.css   frosted GTK windows (Mango)
   the login screen (SDDM, Pixie)        through perihelion-greeter-sync
 
 and tells Perihelion Bar (bar and dock) and Perihelion Shell to reload (SIGUSR1).
+Runs never overlap (a lock); what was skipped or failed, and why, goes to
+~/.local/state/perihelionbar/theme.log.
 
 Settings, ~/.config/perihelionbar/theme (Perihelion Settings writes it):
   style=catppuccin   catppuccin (a palette, matched to the wallpaper), or
