@@ -983,6 +983,9 @@ def apply_gtk_glass(t, on):
         if gtk_css_ours(main_css):
             if write(main_css, gtk_css_stub()):
                 changed = True
+        elif on and "perihelion-glass.css" not in (read(main_css) or ""):
+            log(f"GTK {ver}: ~/.config/gtk-{ver}.0/gtk.css is not Perihelion's and does not import "
+                f"perihelion-glass.css, so GTK {ver} apps keep its colors (add {GLASS_IMPORT} at its top)")
     return changed
 
 

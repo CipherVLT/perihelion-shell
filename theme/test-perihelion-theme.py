@@ -347,8 +347,10 @@ try:
     own = os.path.join(gh, ".config", "gtk-3.0", "gtk.css")
     with open(own, "w") as f:
         f.write("/* mine */\n")
-    run(gh, img("light.png"), "--force")
+    r = run(gh, img("light.png"), "--force")
     check(open(own).read() == "/* mine */\n", "glass: a gtk.css of your own is left alone")
+    check("GTK 3: " in r.stderr and "GTK 4: " not in r.stderr,
+          "glass: ...and the run says GTK 3 apps keep its colors")
     r = run(gh, img("light.png"), "--force", "--glass", "off")
     check("--window-bg-color" not in open(os.path.join(g4, "perihelion-glass.css")).read(), "glass: off empties it")
     with open(os.path.join(gh, ".config", "perihelionbar", "config.json"), "w") as f:
