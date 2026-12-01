@@ -15,7 +15,7 @@ trap 'pkill -f "${t}/" 2>/dev/null; rm -rf "${t}"' EXIT
 # appdrawer or perihelion-shell installed on this machine is never found.
 tools=${t}/tools
 mkdir -p "${tools}"
-for p in bash sh env date mkdir wc tail mv cp chmod dirname find id flock setsid grep sed sleep cat; do
+for p in bash sh env date mkdir wc tail mv cp chmod dirname find id flock setsid grep sed sleep cat readlink; do
     real=$(command -v "${p}") || { echo "session-test: ${p} not found"; exit 1; }
     ln -s "${real}" "${tools}/${p}"
 done
@@ -39,14 +39,20 @@ mkdir -p "${bin}"
 cat > "${bin}/mango" <<'EOF'
 #!/bin/sh
 printf 'mango %s\n' "$*" >> "$HOME/mango-runs"
+printf '%s\n' "${__EGL_VENDOR_LIBRARY_FILENAMES-unset}" > "$HOME/mango-egl"
 EOF
 chmod 755 "${bin}/mango"
 home=${t}/home
 mkdir -p "${home}"
-# No NVIDIA driver unless a step says so: the host's own must not decide.
+# No NVIDIA driver, no GPUs and no EGL vendor files unless a step says so:
+# the host's own /proc, /sys and glvnd folders must not decide.
 nvidia=${t}/no-nvidia
+sysfs=${t}/sys
+vdirs=${t}/egl-etc:${t}/egl-share
+mkdir -p "${sysfs}/class/drm" "${t}/egl-etc" "${t}/egl-share"
 login() { env -i HOME="${home}" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${defaults}" \
-    NVIDIA_DRIVER_FILE="${nvidia}" bash "${repo}/desktop/bin/perihelion-session" "$@"; }
+    NVIDIA_DRIVER_FILE="${nvidia}" PERIHELION_SYSFS="${sysfs}" PERIHELION_EGL_VENDOR_DIRS="${vdirs}" \
+    bash "${repo}/desktop/bin/perihelion-session" "$@"; }
 snapshot() { (cd "${home}/.config/mango" && find . -type f -print0 | sort -z | xargs -0 sha256sum; find . -printf '%p %m\n' | sort); }
 unchanged() { [ "$(snapshot)" = "${before}" ]; }
 
@@ -95,14 +101,79 @@ check test ! -e "${home}/.config/mango/cfg"
 step "no defaults installed: still starts Mango"
 rm -rf "${home}/.config/mango"
 env -i HOME="${home}" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${t}/nowhere" \
+    NVIDIA_DRIVER_FILE="${nvidia}" PERIHELION_SYSFS="${sysfs}" PERIHELION_EGL_VENDOR_DIRS="${vdirs}" \
     bash "${repo}/desktop/bin/perihelion-session"
 check test ! -e "${home}/.config/mango/config.conf"
 check test "$(wc -l < "${home}/mango-runs")" -eq 7
 
 step "XDG_CONFIG_HOME is followed"
 env -i HOME="${home}" XDG_CONFIG_HOME="${t}/xdg" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${defaults}" \
+    NVIDIA_DRIVER_FILE="${nvidia}" PERIHELION_SYSFS="${sysfs}" PERIHELION_EGL_VENDOR_DIRS="${vdirs}" \
     bash "${repo}/desktop/bin/perihelion-session"
 check test -f "${t}/xdg/mango/cfg/keybinds.conf"
+
+# ------------------------------------------------------------ EGL vendor
+# Fake GPUs laid out like /sys: class/drm/cardN/device -> devices/<pci>,
+# whose driver links to bus/drivers/<name> and whose vendor holds the PCI id.
+gpu() { # CARD DRIVER VENDOR
+    mkdir -p "${sysfs}/bus/drivers/$2" "${sysfs}/devices/$1" "${sysfs}/class/drm/$1"
+    echo "$3" > "${sysfs}/devices/$1/vendor"
+    ln -sfn "${sysfs}/bus/drivers/$2" "${sysfs}/devices/$1/driver"
+    ln -sfn "${sysfs}/devices/$1" "${sysfs}/class/drm/$1/device"
+    # a connector, as the kernel adds one per output: never counted as a GPU
+    mkdir -p "${sysfs}/class/drm/$1-DP-1"; ln -sfn "${sysfs}/class/drm/$1" "${sysfs}/class/drm/$1-DP-1/device"
+}
+no_gpus() { rm -rf "${sysfs}"; mkdir -p "${sysfs}/class/drm"; }
+egl() { cat "${home}/mango-egl"; }
+nvjson=${t}/egl-share/10_nvidia.json
+echo '{"ICD":{"library_path":"libEGL_nvidia.so.0"}}' > "${nvjson}"
+echo '{"ICD":{"library_path":"libEGL_mesa.so.0"}}' > "${t}/egl-share/50_mesa.json"
+
+step "EGL: one NVIDIA GPU on the proprietary driver -> NVIDIA's vendor file only"
+nvidia=${t}/nvidia-version
+no_gpus; gpu card1 nvidia 0x10de
+login
+check test "$(egl)" = "${nvjson}"
+check grep -q 'EGL vendor limited to' "${home}/.config/perihelionbar-config/logs/perihelion-session/trace.log"
+
+step "EGL: a vendor file in /etc/glvnd is found first"
+mkdir -p "${t}/egl-etc"; echo '{}' > "${t}/egl-etc/10_nvidia.json"
+login
+check test "$(egl)" = "${t}/egl-etc/10_nvidia.json"
+rm -f "${t}/egl-etc/10_nvidia.json"
+
+step "EGL: a value the user set is never replaced (even an empty one, or DIRS)"
+env -i HOME="${home}" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${defaults}" \
+    NVIDIA_DRIVER_FILE="${nvidia}" PERIHELION_SYSFS="${sysfs}" PERIHELION_EGL_VENDOR_DIRS="${vdirs}" \
+    __EGL_VENDOR_LIBRARY_FILENAMES=/mine.json bash "${repo}/desktop/bin/perihelion-session"
+check test "$(egl)" = /mine.json
+env -i HOME="${home}" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${defaults}" \
+    NVIDIA_DRIVER_FILE="${nvidia}" PERIHELION_SYSFS="${sysfs}" PERIHELION_EGL_VENDOR_DIRS="${vdirs}" \
+    __EGL_VENDOR_LIBRARY_FILENAMES= bash "${repo}/desktop/bin/perihelion-session"
+check test "$(egl)" = ""
+env -i HOME="${home}" PATH="${bin}:${tools}" PERIHELION_MANGO_DEFAULTS="${defaults}" \
+    NVIDIA_DRIVER_FILE="${nvidia}" PERIHELION_SYSFS="${sysfs}" PERIHELION_EGL_VENDOR_DIRS="${vdirs}" \
+    __EGL_VENDOR_LIBRARY_DIRS=/mydir bash "${repo}/desktop/bin/perihelion-session"
+check test "$(egl)" = unset
+
+step "EGL: every other machine is left alone"
+untouched() { login; [ "$(egl)" = unset ]; }
+no_gpus; gpu card1 nvidia 0x10de; nvidia=${t}/no-nvidia
+check untouched                                   # proprietary driver not loaded
+nvidia=${t}/nvidia-version
+no_gpus; gpu card0 amdgpu 0x1002;  check untouched  # AMD
+no_gpus; gpu card0 i915 0x8086;    check untouched  # Intel
+no_gpus; gpu card0 xe 0x8086;      check untouched  # Intel (xe)
+no_gpus; gpu card0 nouveau 0x10de; check untouched  # NVIDIA on nouveau
+no_gpus; gpu card0 i915 0x8086; gpu card1 nvidia 0x10de; check untouched     # hybrid laptop
+no_gpus; gpu card0 amdgpu 0x1002; gpu card1 nvidia 0x10de; check untouched   # desktop iGPU + dGPU
+no_gpus; gpu card0 nvidia 0x10de; gpu card1 nvidia 0x10de; check untouched   # two NVIDIA cards
+no_gpus; gpu card0 simpledrm 0x0000; gpu card1 nvidia 0x10de; check untouched # leftover simpledrm
+no_gpus;                           check untouched  # no GPU at all
+no_gpus; gpu card1 nvidia 0x10de; rm -f "${nvjson}"
+check untouched                                   # NVIDIA's EGL vendor file not installed
+check grep -q 'EGL vendors left as they are (no NVIDIA EGL vendor file)' "${home}/.config/perihelionbar-config/logs/perihelion-session/trace.log"
+no_gpus; nvidia=${t}/no-nvidia
 
 # ---------------------------------------------------------------- starter
 # Stand-ins: each program records that it started and "runs" (a line in

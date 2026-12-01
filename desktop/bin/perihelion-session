@@ -38,4 +38,46 @@ else
     log "login: seeded ${cfg} from ${defaults} (${n} files)"
 fi
 
+# EGL vendor. libglvnd loads every installed EGL vendor, so on an
+# NVIDIA-only machine Mango and every client started from this session also
+# load Mesa's EGL (libgallium + libLLVM) without ever rendering with it:
+# measured on an RTX 5070 Ti, a nested Mango with Mesa loaded used 58 MB more
+# RSS, 25 MB more PSS and 4.3 MB more private memory. Only when this
+# session's sole GPU is an NVIDIA card bound to the proprietary driver, and
+# no EGL vendor variable was set by the user, glvnd is pointed at NVIDIA's
+# vendor file alone. Any other machine (AMD, Intel, nouveau, hybrid, two
+# GPUs, a leftover simpledrm, no vendor file) is left exactly as it was.
+# Flatpak drops the variable at the sandbox edge; Vulkan and GLX ignore it.
+sysfs=${PERIHELION_SYSFS:-/sys}
+egl_vendor_dirs=${PERIHELION_EGL_VENDOR_DIRS:-/etc/glvnd/egl_vendor.d:/usr/share/glvnd/egl_vendor.d}
+nvidia_egl_vendor() { # prints NVIDIA's vendor file, or why not, and fails
+    local dev drv vendor gpus=0 nv=0 d f
+    if [ -n "${__EGL_VENDOR_LIBRARY_FILENAMES+x}" ] || [ -n "${__EGL_VENDOR_LIBRARY_DIRS+x}" ]; then
+        echo "set by the user"; return 1
+    fi
+    [ -r "${nvidia}" ] || { echo "no proprietary NVIDIA driver"; return 1; }
+    for dev in "${sysfs}"/class/drm/card*; do
+        case ${dev##*/} in card*-*) continue ;; esac # connectors (card1-DP-1)
+        [ -e "${dev}/device" ] || continue
+        gpus=$((gpus + 1))
+        drv=$(readlink "${dev}/device/driver" 2>/dev/null) || drv=
+        vendor=$(cat "${dev}/device/vendor" 2>/dev/null) || vendor=
+        [ "${drv##*/}" = nvidia ] && [ "${vendor}" = 0x10de ] && nv=$((nv + 1))
+    done
+    [ "${gpus}" -eq 1 ] && [ "${nv}" -eq 1 ] || { echo "${gpus} GPU(s), ${nv} on the NVIDIA driver"; return 1; }
+    local IFS=:
+    for d in ${egl_vendor_dirs}; do
+        for f in "${d}"/*nvidia*.json; do
+            [ -r "${f}" ] && { echo "${f}"; return 0; }
+        done
+    done
+    echo "no NVIDIA EGL vendor file"; return 1
+}
+if egl=$(nvidia_egl_vendor); then
+    export __EGL_VENDOR_LIBRARY_FILENAMES="${egl}"
+    log "login: EGL vendor limited to ${egl} (only GPU is NVIDIA, proprietary driver)"
+else
+    log "login: EGL vendors left as they are (${egl})"
+fi
+
 exec mango "$@"
