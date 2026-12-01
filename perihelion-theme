@@ -627,14 +627,24 @@ TINT_CHROMA = {"crust": 0.030, "mantle": 0.032, "base": 0.036, "surface0": 0.042
 
 
 def tinted_neutrals(colors, tint, light):
+    """Each neutral step moved toward the wallpaper's hue by how colorful the
+    wallpaper is (strength 0..1), in OKLab so the hue never swings the long
+    way round. A vivid wallpaper gives the full tint (TINT_CHROMA at its
+    hue); a nearly grey one leaves the palette's own neutrals almost as they
+    are. (Before, the tint replaced the palette's chroma outright, so a
+    grey-blue wallpaper turned Catppuccin's lavender base and text grey and
+    a palette looked like Material You.) Lightness is always the palette's."""
     hue, strength = tint
+    w = min(1.0, max(0.0, strength))
     out = {}
     for role, c_target in TINT_CHROMA.items():
         if role not in colors:
             continue
-        L, C, _ = lch(hex_rgb(colors[role].lstrip("#")))
-        c = c_target * (0.7 if light else 1.0) * (0.45 + 0.55 * strength)
-        out[role] = oklch_hex(L, max(c, min(C, c)), hue)
+        L, C, H = lch(hex_rgb(colors[role].lstrip("#")))
+        c_full = c_target * (0.7 if light else 1.0)
+        a = (1 - w) * C * math.cos(math.radians(H)) + w * c_full * math.cos(math.radians(hue))
+        b = (1 - w) * C * math.sin(math.radians(H)) + w * c_full * math.sin(math.radians(hue))
+        out[role] = oklch_hex(L, math.hypot(a, b), math.degrees(math.atan2(b, a)) % 360)
     return out
 
 

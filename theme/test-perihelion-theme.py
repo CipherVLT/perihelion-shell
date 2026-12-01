@@ -498,6 +498,23 @@ try:
 finally:
     shutil.rmtree(tmp)
 
+# Tint on a nearly grey wallpaper (a little blue-grey, like a space
+# picture): the palette keeps its own colorful neutrals instead of going grey.
+tmp = tempfile.mkdtemp()
+try:
+    wp = os.path.join(tmp, "grey-blue.png")
+    png(wp, lambda x, y: (0x5a, 0x6a, 0x9a) if (x + y) % 10 == 0 else (0x3a, 0x3a, 0x3c))
+    d = dry(tmp, wp, "--palette", "catppuccin-macchiato", "--tint", "on")
+    mac = pt.PALETTES["macchiato"]
+    cb = pt.lch(pt.hex_rgb(d["matugen"]["bg_color"].lstrip("#")))[1]
+    ct = pt.lch(pt.hex_rgb(d["matugen"]["text_color"].lstrip("#")))[1]
+    cb0, ct0 = pt.lch(pt.hex_rgb(mac["base"]))[1], pt.lch(pt.hex_rgb(mac["text"]))[1]
+    check(d["tint"] and d["tint"][1] < 0.5, f"faint tint: a weakly colored wallpaper ({d['tint']})")
+    check(cb >= 0.8 * cb0 and ct >= 0.6 * ct0,
+          f"faint tint: Macchiato keeps its chroma (base {cb:.3f} of {cb0:.3f}, text {ct:.3f} of {ct0:.3f})")
+finally:
+    shutil.rmtree(tmp)
+
 # Switching styles: Material You -> palette -> Material You. A palette run
 # never calls matugen, every target (the terminal and fastfetch's colors
 # included) changes, and coming back gives byte-for-byte the same files.
