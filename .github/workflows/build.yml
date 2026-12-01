@@ -245,4 +245,5 @@ jobs:
         run: |
           if [ -f perihelion-theme ]; then
             python3 -I theme/test-perihelion-theme.py
+            bash tests/theme/pipeline.sh
           fi
