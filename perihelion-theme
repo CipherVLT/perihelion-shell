@@ -72,6 +72,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import time
 
 HOME = os.path.expanduser("~")
 CONFIG = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
@@ -357,7 +358,7 @@ def ensure_palette(pid):
     try:
         PRESETS[pid] = load_palette_file(path, pid)
     except (OSError, ValueError) as e:
-        print(f"perihelion-theme: palette {pid} ({path}): {e}", file=sys.stderr)
+        log(f"palette {pid} ({path}): {e}")
         return False
     return True
 
@@ -923,7 +924,7 @@ def set_color_scheme(mode, t):
     """org.gnome.desktop.interface color-scheme follows Theme mode, so GTK and
     libadwaita apps (Perihelion Settings among them) draw dark widgets in
     Dark mode; Auto follows how light the theme came out."""
-    if not shutil.which("gsettings"):
+    if not shutil.which("gsettings") or sandboxed(f"gsettings color-scheme {mode}"):
         return
     want = {"dark": "prefer-dark", "light": "prefer-light"}.get(
         mode, "prefer-light" if t.get("light") else "prefer-dark")
@@ -978,8 +979,9 @@ def apply_gtk_glass(t, on):
 def refresh_gtk():
     """Ask running GTK apps to reload their styles: a theme-name round trip
     (most apps restyle; the rest on their next start)."""
-    if not shutil.which("gsettings"):
+    if not shutil.which("gsettings") or sandboxed("gsettings refresh gtk-theme"):
         return
+
     def gs(*a):
         try:
             return subprocess.run(["gsettings", *a], capture_output=True, text=True,
@@ -1442,11 +1444,71 @@ def ensure_mango_source(conf):
     return write(conf, cur.rstrip("\n") + "\n" + add)
 
 
+# --- logging, and telling running programs ---------------------------------
+# Every run notes what it skipped or what failed, one line with the reason,
+# in ~/.local/state/perihelionbar/theme.log (and on stderr). The picker and
+# Perihelion Settings start this script with nowhere to show its output, so
+# without the file a failure is invisible.
+STATE = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
+LOG_PATH = os.path.join(STATE, "perihelionbar", "theme.log")
+LOG_MAX = 32 * 1024
+# Tests set this to a file: reload signals and commands (kitty, btop, the bar,
+# Mango, mako, gsettings) are written there instead of reaching the real
+# desktop the tests run on.
+SANDBOX = os.environ.get("PERIHELION_THEME_SANDBOX")
+
+
+def log(msg, echo=True):
+    if echo:
+        print(f"perihelion-theme: {msg}", file=sys.stderr)
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > LOG_MAX:
+            with open(LOG_PATH, encoding="utf-8", errors="replace") as f:
+                keep = f.read()[-LOG_MAX // 2:]
+            with open(LOG_PATH, "w", encoding="utf-8") as f:
+                f.write(keep[keep.find("\n") + 1:])
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def sandboxed(what):
+    """In a test sandbox: note `what` instead of doing it. True when sandboxed."""
+    if not SANDBOX:
+        return False
+    try:
+        with open(SANDBOX, "a", encoding="utf-8") as f:
+            f.write(what + "\n")
+    except OSError:
+        pass
+    return True
+
+
+def tell(argv, what):
+    """Run a reload command (makoctl reload, mmsg ...). A failure is logged."""
+    if sandboxed("run " + " ".join(argv)):
+        return True
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{what}: {argv[0]} failed ({e})")
+        return False
+    if r.returncode != 0:
+        last = ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1]
+        log(f"{what}: {argv[0]} exited {r.returncode} ({last})")
+        return False
+    return True
+
+
 def pids(name):
     # The kernel keeps 15 characters of a process name (perihelion-shell
     # shows as perihelion-shel), so longer names match the command line.
-    args = ["pgrep", "-x", name] if len(name) <= 15 else \
-        ["pgrep", "-f", f"^(/usr/bin/)?{re.escape(name)}( |$)"]
+    # Only this user's processes: another user's kitty is not ours to signal.
+    uid = ["-u", str(os.getuid())]
+    args = ["pgrep", *uid, "-x", name] if len(name) <= 15 else \
+        ["pgrep", *uid, "-f", f"^(/usr/bin/)?{re.escape(name)}( |$)"]
     try:
         return subprocess.run(args, capture_output=True, text=True,
                               timeout=5, check=False).stdout.split()
@@ -1459,12 +1521,18 @@ def running(name):
 
 
 def signal_procs(names, sig):
+    """Send sig to every running process of these names; returns how many."""
+    sent = 0
     for name in names:
+        if sandboxed(f"signal {signal.Signals(sig).name} {name}"):
+            continue
         for pid in pids(name):
             try:
                 os.kill(int(pid), sig)
-            except (OSError, ValueError):
-                pass
+                sent += 1
+            except (OSError, ValueError) as e:
+                log(f"could not signal {name} ({pid}): {e}")
+    return sent
 
 
 # --- settings and inputs ---------------------------------------------------
@@ -1526,6 +1594,17 @@ def current_wallpaper():
     return None, None
 
 
+def lock_run():
+    import fcntl
+    path = os.path.join(CACHE, "perihelion-theme", "lock")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as e:
+        log(f"could not take the run lock ({e}); running anyway")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="perihelion-theme",
                                  description="Catppuccin colors matched to the wallpaper.")
@@ -1552,6 +1631,13 @@ def main(argv=None):
             print(f"{pid}\t{label}\t{int(light)}\t{int(yours)}")
         return 0
 
+    if not args.dry_run:
+        # One run at a time. Perihelion Settings starts a run per changed row
+        # and the picker one per wallpaper: unserialized, a slow run (matugen)
+        # could finish last with settings older than the newest. Settings
+        # are read only once the lock is held, so the last run always wins
+        # with the newest choice. The lock ends with the process.
+        lock_run()
     settings = read_settings()
     glass_on = settings["glass"] if args.glass is None else args.glass == "on"
     if not args.dry_run and auto_theme_off():
@@ -1604,8 +1690,7 @@ def main(argv=None):
         try:
             pixels = load_pixels(value)
         except Exception as e:  # an image format with no loader installed, a broken file
-            print(f"perihelion-theme: could not read {value} ({e}); using the flavor's colors",
-                  file=sys.stderr)
+            log(f"could not read {value} ({e}); using the palette's own accents")
             pixels = []
     elif kind == "color":
         pixels = [hex_rgb(value.lstrip("#"))] * 64
@@ -1622,7 +1707,7 @@ def main(argv=None):
             accents, votes = theme["accents"], {}
             preset = "material"
         except (RuntimeError, ValueError) as e:
-            print(f"perihelion-theme: {e}; using Catppuccin instead", file=sys.stderr)
+            log(f"Material You: {e}; using the palette instead")
 
     if theme is None:
         preset = resolve_palette(palette_setting, pixels)
@@ -1680,11 +1765,7 @@ def main(argv=None):
             changed.append("mango")
             if shutil.which("mmsg") and (os.environ.get("MANGO_INSTANCE_SIGNATURE")
                                          or running("mango")):
-                try:
-                    subprocess.run(["mmsg", "dispatch", "reload_config"],
-                                   capture_output=True, check=False, timeout=5)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+                tell(["mmsg", "dispatch", "reload_config"], "Mango borders")
 
     # GTK windows, file manager panels and dialogs: frosted glass on Mango.
     # Theme mode Dark is a promise for every window, Perihelion Settings
@@ -1716,10 +1797,7 @@ def main(argv=None):
         if write(mako, mako_config(theme)):
             changed.append("notifications")
             if running("mako") and shutil.which("makoctl"):
-                try:
-                    subprocess.run(["makoctl", "reload"], capture_output=True, timeout=5, check=False)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+                tell(["makoctl", "reload"], "notifications")
 
     # kitty: a colors file kitty.conf includes; open terminals reload it (USR1).
     kitty_dir = os.path.join(CONFIG, "kitty")
@@ -1731,7 +1809,7 @@ def main(argv=None):
     # The login screen: same picture, same colors (Perihelion's helper; it
     # does nothing for someone who may not change the shared greeter).
     greeter = shutil.which("perihelion-greeter-sync")
-    if greeter and kind:
+    if greeter and kind and not sandboxed("greeter-sync"):
         src = ["--image", value] if kind == "image" else ["--color", value]
         c = theme["colors"]
         try:
@@ -1740,15 +1818,23 @@ def main(argv=None):
                                capture_output=True, text=True, timeout=30, check=False)
             if r.returncode == 0:
                 changed.append("login screen")
-        except (OSError, subprocess.SubprocessError):
-            pass
+            else:
+                log(f"login screen: perihelion-greeter-sync exited {r.returncode}")
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"login screen: perihelion-greeter-sync failed ({e})")
 
     signal_procs(("perihelion-bar", "perihelion-shell", "perihelionbar", "perihelionbar-shell"), signal.SIGUSR1)
     write(stamp_path, stamp)
-    print(f"perihelion-theme: {theme['name']}{', tinted' if theme.get('tint') else ''}, accents "
-          f"{', '.join(accents)}" + (f" ({', '.join(changed)} updated)" if changed else ""))
+    summary = (f"{theme['name']}{', tinted' if theme.get('tint') else ''}, accents "
+               f"{', '.join(accents)}" + (f" ({', '.join(changed)} updated)" if changed else ""))
+    print("perihelion-theme: " + summary)
+    log(f"{style} {value}: {summary}", echo=False)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as e:  # noqa: BLE001 — note why, then fail as before
+        log(f"failed: {type(e).__name__}: {e}")
+        raise

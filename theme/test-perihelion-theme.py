@@ -41,8 +41,12 @@ def png(path, pixel_fn, w=64, h=64):
 
 
 def run(home, *args):
+    # The sandbox file takes the reload signals and gsettings/mmsg calls, so
+    # a test run never recolors the desktop it runs on.
     env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"),
                XDG_CACHE_HOME=os.path.join(home, ".cache"),
+               XDG_STATE_HOME=os.path.join(home, ".local", "state"),
+               PERIHELION_THEME_SANDBOX=os.path.join(home, "sandbox.log"),
                PERIHELION_THEME_SHARE=os.path.join(home, "share"))
     env.pop("MANGO_INSTANCE_SIGNATURE", None)
     return subprocess.run([sys.executable, "-I", SCRIPT, *args], env=env,
@@ -455,6 +459,15 @@ try:
         f.write("palette=custom/broken\ntint=off\n")
     r = run(tmp, "--color", "#1e1e2e", "--force")
     check(r.returncode == 0 and "colors.background" in r.stderr, "broken palette: says why, falls back to Catppuccin")
+    tlog = os.path.join(tmp, ".local", "state", "perihelionbar", "theme.log")
+    tl = open(tlog).read() if os.path.isfile(tlog) else ""
+    check("palette custom/broken" in tl and "colors.background" in tl,
+          "theme.log: the broken palette's reason is kept for runs with no terminal")
+    check(tl.rstrip().splitlines()[-1].split(" ", 2)[2].startswith("catppuccin #1e1e2e: "),
+          "theme.log: every run ends with one summary line")
+    sb = open(os.path.join(tmp, "sandbox.log")).read()
+    check("signal SIGUSR1 perihelion-bar" in sb and "signal SIGUSR1 perihelion-shell" in sb,
+          "reload: the bar and the shell are told (SIGUSR1)")
 finally:
     shutil.rmtree(tmp)
 
