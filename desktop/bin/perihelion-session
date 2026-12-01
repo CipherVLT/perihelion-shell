@@ -48,8 +48,10 @@ fi
 # vendor file alone. Any other machine (AMD, Intel, nouveau, hybrid, two
 # GPUs, a leftover simpledrm, no vendor file) is left exactly as it was.
 # Only glvnd's EGL loader reads this variable (per libglvnd's docs; Vulkan
-# and GLX pick vendors their own way). Whether it reaches Flatpak apps, and
-# whether they still start with it set, is not verified yet: being checked.
+# and GLX pick vendors their own way). It does not reach the Flatpak
+# sandbox: checked with org.fedoraproject.MediaWriter on the NVIDIA GL
+# extension 620.73.04, which ran without EGL errors and saw no such
+# variable. That is the only Flatpak app tested.
 sysfs=${PERIHELION_SYSFS:-/sys}
 egl_vendor_dirs=${PERIHELION_EGL_VENDOR_DIRS:-/etc/glvnd/egl_vendor.d:/usr/share/glvnd/egl_vendor.d}
 nvidia_egl_vendor() { # prints NVIDIA's vendor file, or why not, and fails
