@@ -257,7 +257,7 @@ try:
     bt = pt.read(os.path.join(cfg, "btop", "themes", "perihelion.theme"))
     check(bt and f'theme[main_bg]="{mj["bg_color"]}"' in bt and f'theme[hi_fg]="{mj["bezel_color"]}"' in bt,
           "btop: theme follows the palette")
-    check(len(re.findall(r'^theme\[\w+\]="#[0-9a-f]{6}"$', bt, re.M)) == 42, "btop: 42 well-formed theme keys")
+    check(len(re.findall(r'^theme\[\w+\]="#[0-9a-f]{6}"$', bt, re.M)) == len(pt.BTOP_KEYS), "btop: every theme key well-formed")
     cm = pt.read(os.path.join(cfg, "perihelion", "cmatrix-color")).strip()
     check(cm in ("red", "yellow", "green", "cyan", "blue", "magenta", "white"), f"cmatrix: named color ({cm})")
     check(pt.cmatrix_color(pt.build_theme("macchiato", ["blue", "pink", "yellow"])) == "blue", "cmatrix: blue accent -> blue")
@@ -468,6 +468,33 @@ try:
     sb = open(os.path.join(tmp, "sandbox.log")).read()
     check("signal SIGUSR1 perihelion-bar" in sb and "signal SIGUSR1 perihelion-shell" in sb,
           "reload: the bar and the shell are told (SIGUSR1)")
+finally:
+    shutil.rmtree(tmp)
+
+# btop: every key btop 1.4 reads, a reload signal, and btop.conf left alone.
+tmp = tempfile.mkdtemp()
+try:
+    bt = os.path.join(tmp, ".config", "btop")
+    os.makedirs(os.path.join(bt, "themes"))
+    conf = os.path.join(bt, "btop.conf")
+    with open(conf, "w") as f:
+        f.write('color_theme = "eh-matugen"\ntheme_background = false\n')
+    r = run(tmp, "--color", "#3366cc", "--force")
+    th = open(os.path.join(bt, "themes", "perihelion.theme")).read()
+    keys = re.findall(r'^theme\[([a-z_]+)\]="#[0-9a-f]{6}"$', th, re.M)
+    check(sorted(keys) == sorted(pt.BTOP_KEYS) and len(keys) == len(set(keys)) == 48,
+          f"btop: all {len(pt.BTOP_KEYS)} keys, each a #rrggbb ({len(keys)} written)")
+    check("signal SIGUSR2 btop" in open(os.path.join(tmp, "sandbox.log")).read(),
+          "btop: a running btop is told to reread its theme (SIGUSR2)")
+    check(open(conf).read() == 'color_theme = "eh-matugen"\ntheme_background = false\n',
+          "btop: btop.conf naming another theme is left alone")
+    check('color_theme "eh-matugen"' in r.stderr, "btop: ...and the run says why btop keeps its colors")
+    with open(conf, "w") as f:
+        f.write('color_theme = "perihelion"\n')
+    r = run(tmp, "--color", "#cc3366", "--force")
+    check("btop" not in r.stderr, "btop: no note while btop.conf picks perihelion")
+    check(pt.btop_theme_in_use(conf) is None and pt.btop_theme_in_use(os.path.join(tmp, "none")) is None,
+          "btop: no btop.conf, or perihelion, counts as in use")
 finally:
     shutil.rmtree(tmp)
 

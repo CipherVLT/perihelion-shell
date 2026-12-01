@@ -1321,11 +1321,41 @@ def btop_theme(t):
         ("download_start", a1), ("download_mid", mix(a1, a2, 0.5)), ("download_end", a2),
         ("upload_start", a3), ("upload_mid", mix(a3, a2, 0.5)), ("upload_end", a2),
         ("process_start", a1), ("process_mid", a2), ("process_end", a3),
+        # btop 1.4's process box banners and the followed process; left out,
+        # they fall back to btop's built-in colors, not the theme's.
+        ("proc_pause_bg", c["red"]), ("proc_follow_bg", a1),
+        ("proc_banner_bg", a2), ("proc_banner_fg", c["base"]),
+        ("followed_bg", a1), ("followed_fg", c["base"]),
     ]
     head = [f"# btop theme written by {MARKER} ({t['name']}), "
             "rewritten on every wallpaper change.",
             "# Pick another theme in btop's options (Esc > Options) to keep your own."]
     return "\n".join(head + [f'theme[{k}]="{v}"' for k, v in rows]) + "\n"
+
+
+BTOP_KEYS = ("main_bg", "main_fg", "title", "hi_fg", "selected_bg", "selected_fg", "inactive_fg",
+             "graph_text", "meter_bg", "proc_misc", "cpu_box", "mem_box", "net_box", "proc_box",
+             "div_line", "proc_pause_bg", "proc_follow_bg", "proc_banner_bg", "proc_banner_fg",
+             "followed_bg", "followed_fg") + tuple(
+    f"{g}_{s}" for g in ("temp", "cpu", "free", "cached", "available", "used", "download",
+                         "upload", "process") for s in ("start", "mid", "end"))
+
+
+def btop_theme_in_use(conf_path):
+    """None when btop.conf picks Perihelion's theme (or there's no btop.conf
+    to say otherwise), else the theme it names. Read only: btop.conf is
+    yours, and btop itself rewrites it when you change options."""
+    cur = read(conf_path)
+    if cur is None:
+        return None
+    m = re.search(r'(?m)^[ \t]*color_theme[ \t]*=[ \t]*"?([^"\n]*)"?[ \t]*$', cur)
+    if not m:
+        return None  # btop's own default until it writes the key
+    name = m.group(1).strip()
+    base = os.path.basename(name)
+    if base in ("perihelion", "perihelion.theme"):
+        return None
+    return name or "Default"
 
 
 # cmatrix knows only the terminal's 8 named colors; pick the one nearest the
@@ -1786,8 +1816,17 @@ def main(argv=None):
         changed.append("cava")
         signal_procs(("cava",), signal.SIGUSR2)  # cava rereads its colors on USR2
 
-    if write(os.path.join(CONFIG, "btop", "themes", "perihelion.theme"), btop_theme(theme)):
+    # btop: its own theme file; a running btop rereads its config and theme
+    # on SIGUSR2. btop.conf is left alone; when it names another theme the
+    # log says so, since nothing on screen would.
+    btop_dir = os.path.join(CONFIG, "btop")
+    if write(os.path.join(btop_dir, "themes", "perihelion.theme"), btop_theme(theme)):
         changed.append("btop")
+        signal_procs(("btop",), signal.SIGUSR2)
+    other = btop_theme_in_use(os.path.join(btop_dir, "btop.conf"))
+    if other:
+        log(f'btop: btop.conf uses color_theme "{other}", not "perihelion", so btop keeps '
+            "its own colors (pick perihelion in btop: Esc > Options, or run the installer)")
     if write(os.path.join(CONFIG, "perihelion", "cmatrix-color"), cmatrix_color(theme) + "\n"):
         changed.append("cmatrix")
 
