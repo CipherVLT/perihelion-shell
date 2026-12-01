@@ -47,7 +47,9 @@ fi
 # no EGL vendor variable was set by the user, glvnd is pointed at NVIDIA's
 # vendor file alone. Any other machine (AMD, Intel, nouveau, hybrid, two
 # GPUs, a leftover simpledrm, no vendor file) is left exactly as it was.
-# Flatpak drops the variable at the sandbox edge; Vulkan and GLX ignore it.
+# Only glvnd's EGL loader reads this variable (per libglvnd's docs; Vulkan
+# and GLX pick vendors their own way). Whether it reaches Flatpak apps, and
+# whether they still start with it set, is not verified yet: being checked.
 sysfs=${PERIHELION_SYSFS:-/sys}
 egl_vendor_dirs=${PERIHELION_EGL_VENDOR_DIRS:-/etc/glvnd/egl_vendor.d:/usr/share/glvnd/egl_vendor.d}
 nvidia_egl_vendor() { # prints NVIDIA's vendor file, or why not, and fails
