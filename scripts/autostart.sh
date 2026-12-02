@@ -123,14 +123,45 @@ check_hyprland_autostart() {
 # exact Qt it was built against: when Qt is updated before the distro
 # rebuilds Quickshell, it crashes at start ("likely due to a Qt version
 # mismatch"). `quickshell -V -v` says so itself: "Qt: 6.12.1 (built against
-# 6.12.0)", or just "Qt: 6.12.1" when they match. Package metadata can't
+# 6.12.0)"; it prints "(built against ...)" even when the two match, so the
+# versions are compared, not the text. Package metadata can't
 # tell (quickshell depends on an unversioned qt6-base), so this asks
 # Quickshell, which works the same on every distro. Warns only: Qt and the
 # user's packages are never changed here.
-quickshell_qt_versions() { # prints "RUNTIME BUILT" on a mismatch, nothing otherwise
+quickshell_qt_versions() { # prints "RUNTIME BUILT", or nothing when Quickshell can't say
     check_command quickshell || return 0
     NO_COLOR=1 timeout 10 quickshell -V -v 2>/dev/null |
         sed -n 's/^Qt: \([0-9][0-9.]*\) (built against \([0-9][0-9.]*\)).*/\1 \2/p' | head -n 1
+}
+
+# The pkgrel for a local rebuild of the installed quickshell: the next one up
+# (1 -> 1.1, 1.1 -> 1.2, 1.9 -> 1.10), so pacman counts it newer than the
+# repo build it replaces and lets any later repo rebuild (1.3, 2, 2.1)
+# replace it in turn. makepkg takes a pkgrel only as integer[.integer]
+# (^[0-9]+(\.[0-9]+)?$); anything else here fails rather than print a pkgrel
+# makepkg would reject.
+next_pkgrel() {
+    [[ $1 =~ ^([0-9]+)(\.([0-9]+))?$ ]] || return 1
+    if [[ -n ${BASH_REMATCH[2]} ]]; then
+        printf '%s.%s\n' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[3]} + 1))"
+    else
+        printf '%s.1\n' "$((10#${BASH_REMATCH[1]}))"
+    fi
+}
+
+# Arch family, only Qt's patch release changed (6.12.0 -> 6.12.1) and
+# quickshell is a pacman package (not quickshell-git): the same Quickshell
+# release rebuilt from Arch's PKGBUILD fixes it, so print the exact commands.
+# A minor jump (6.12 -> 6.13) may need a newer Quickshell; prints nothing.
+quickshell_rebuild_hint() { # RUNTIME BUILT
+    local installed pkgver pkgrel rel
+    [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $2 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${1%.*} == "${2%.*}" ]] || return 1
+    installed=$(LC_ALL=C pacman -Q quickshell 2>/dev/null) || return 1
+    installed=${installed#quickshell }          # 0.3.2-1.1
+    pkgver=${installed%-*} pkgrel=${installed##*-}
+    [[ -n ${pkgver} && ${pkgver} != "${installed}" ]] || return 1
+    rel=$(next_pkgrel "${pkgrel}") || return 1
+    printf '%s' "Only Qt's patch release changed (${2} -> ${1}), so rebuilding the same Quickshell fixes it: git clone https://gitlab.archlinux.org/archlinux/packaging/packages/quickshell.git && cd quickshell && git checkout ${pkgver}-${pkgrel%%.*} && sed -i 's/^pkgrel=.*/pkgrel=${rel}/' PKGBUILD && makepkg -si, then appdrawer restart (docs/install/arch.md, \"Quickshell built for another Qt\")."
 }
 
 check_quickshell_qt() {
@@ -142,7 +173,8 @@ check_quickshell_qt() {
     case ${DISTRO_FAMILY:-arch} in
         fedora) fix="Run sudo dnf upgrade --refresh; if it persists, wait for the repo rebuild of quickshell." ;;
         pikaos) fix="Run sudo apt update && sudo apt full-upgrade; if it persists, wait for the repo rebuild of quickshell." ;;
-        *) fix="Run sudo pacman -Syu; if it persists, wait for the repo rebuild or rebuild quickshell against your Qt (docs/install/arch.md, \"Quickshell built for another Qt\"). QS_DISABLE_CRASH_HANDLER=1 only hides the crash dialog; it does not fix the crash." ;;
+        *) fix=$(quickshell_rebuild_hint "${runtime}" "${built}") ||
+            fix="Run sudo pacman -Syu; if it persists, wait for the repo rebuild or rebuild quickshell against your Qt (docs/install/arch.md, \"Quickshell built for another Qt\"). QS_DISABLE_CRASH_HANDLER=1 only hides the crash dialog; it does not fix the crash." ;;
     esac
     warn "Quickshell was built for Qt ${built}, your system has Qt ${runtime}; the app drawer may crash. ${fix}"
 }

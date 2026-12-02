@@ -33,6 +33,14 @@ echo "args=\$* crash_handler_off=\${QS_DISABLE_CRASH_HANDLER:-}" >> "${t}/runs"
 exit \$(cat "${t}/rc" 2>/dev/null || echo 0)
 EOF
 chmod 755 "${bin}/quickshell"
+# pacman -Q quickshell prints ${t}/pacq; no file = not a pacman package
+# (quickshell-git, or another distro).
+cat > "${bin}/pacman" <<EOF
+#!/bin/sh
+[ "\$1" = -Q ] && [ -s "${t}/pacq" ] && exec cat "${t}/pacq"
+exit 1
+EOF
+chmod 755 "${bin}/pacman"
 
 # installer FAMILY: run the installer's Qt check with the stand-in.
 installer() {
@@ -52,11 +60,78 @@ installer() {
 }
 out_has() { grep -qF -- "$1" "${t}/out"; }
 
-echo "## Arch: mismatch -> the plain-words warning with the pacman/AUR fix"
+# next_pkgrel IN: what the installer would put in the PKGBUILD.
+next_pkgrel_of() {
+    (
+        export PATH="${bin}:${PATH}" HOME="${t}/home"
+        source "${repo}/install.sh"
+        source "${repo}/scripts/autostart.sh"
+        next_pkgrel "$1"
+    )
+}
+# A pkgrel makepkg accepts (its own check, makepkg's lint_pkgrel).
+makepkg_ok() { [[ $1 =~ ^[0-9]+(\.[0-9]+)?$ ]]; }
+# NEW sorts above OLD as pacman compares pkgrels: vercmp where there is one
+# (Arch), else integer[.integer] compared part by part (the CI runner).
+rel_newer() {
+    if command -v vercmp >/dev/null; then
+        [ "$(vercmp "0.3.2-$1" "0.3.2-$2")" = 1 ]
+    else
+        local a=${1%%.*} b=${2%%.*} x=0 y=0
+        [[ $1 == *.* ]] && x=${1#*.}
+        [[ $2 == *.* ]] && y=${2#*.}
+        (( a > b || (a == b && x > y) ))
+    fi
+}
+
+echo "## next pkgrel: valid for makepkg, above the installed one"
+command -v vercmp >/dev/null && echo "  (compared with vercmp)" || echo "  (no vercmp here: compared part by part)"
+for pair in 1:1.1 1.1:1.2 1.2:1.3 1.9:1.10 2:2.1 2.10:2.11 10.1:10.2; do
+    in=${pair%%:*} want=${pair#*:}
+    got=$(next_pkgrel_of "${in}")
+    check test "${got}" = "${want}"
+    check makepkg_ok "${got}"
+    check rel_newer "${got}" "${in}"
+done
+echo "## next pkgrel: no answer for a pkgrel makepkg would not have built"
+no_pkgrel_for() { [ -z "$(next_pkgrel_of "$1" 2>/dev/null)" ]; }
+for in in 1.1.1 1.1.0.1 1. .1 a 1.a ""; do
+    check no_pkgrel_for "${in}"
+done
+
+echo "## Arch, Qt patch release only, quickshell from pacman: the exact rebuild"
 echo "6.12.1 (built against 6.12.0)" > "${t}/qt"
+echo "quickshell 0.3.2-1.1" > "${t}/pacq"
 installer arch
-check out_has 'Quickshell was built for Qt 6.12.0, your system has Qt 6.12.1; the app drawer may crash. Run sudo pacman -Syu; if it persists, wait for the repo rebuild or rebuild quickshell against your Qt (docs/install/arch.md, "Quickshell built for another Qt"). QS_DISABLE_CRASH_HANDLER=1 only hides the crash dialog; it does not fix the crash.'
+check out_has "Quickshell was built for Qt 6.12.0, your system has Qt 6.12.1; the app drawer may crash. Only Qt's patch release changed (6.12.0 -> 6.12.1), so rebuilding the same Quickshell fixes it: git clone https://gitlab.archlinux.org/archlinux/packaging/packages/quickshell.git && cd quickshell && git checkout 0.3.2-1 && sed -i 's/^pkgrel=.*/pkgrel=1.2/' PKGBUILD && makepkg -si, then appdrawer restart"
 check out_has "WARNINGS=1"
+rel=$(sed -n "s/.*pkgrel=\([^/]*\)\/' PKGBUILD.*/\1/p" "${t}/out")
+check makepkg_ok "${rel}"
+check rel_newer "${rel}" 1.1
+echo "quickshell 0.3.2-1" > "${t}/pacq"
+installer arch
+check out_has "git checkout 0.3.2-1 && sed -i 's/^pkgrel=.*/pkgrel=1.1/' PKGBUILD"
+echo "quickshell 0.3.2-1.2" > "${t}/pacq"   # a local rebuild, Qt updated again
+installer arch
+check out_has "git checkout 0.3.2-1 && sed -i 's/^pkgrel=.*/pkgrel=1.3/' PKGBUILD"
+
+old_fix='Run sudo pacman -Syu; if it persists, wait for the repo rebuild or rebuild quickshell against your Qt (docs/install/arch.md, "Quickshell built for another Qt"). QS_DISABLE_CRASH_HANDLER=1 only hides the crash dialog; it does not fix the crash.'
+echo "## Arch, not a pacman package (quickshell-git): the general advice"
+rm -f "${t}/pacq"
+installer arch
+check out_has "Quickshell was built for Qt 6.12.0, your system has Qt 6.12.1; the app drawer may crash. ${old_fix}"
+check out_has "WARNINGS=1"
+echo "## Arch, an installed pkgrel makepkg would reject: the general advice, no pkgrel"
+echo "quickshell 0.3.2-1.1.1" > "${t}/pacq"
+installer arch
+check out_has "${old_fix}"
+check test "$(grep -c 'pkgrel=' "${t}/out")" = 0
+echo "## Arch, Qt minor release changed: the general advice (may need a newer Quickshell)"
+echo "quickshell 0.3.2-1.1" > "${t}/pacq"
+echo "6.13.0 (built against 6.12.1)" > "${t}/qt"
+installer arch
+check out_has "Quickshell was built for Qt 6.12.1, your system has Qt 6.13.0; the app drawer may crash. ${old_fix}"
+echo "6.12.1 (built against 6.12.0)" > "${t}/qt"
 
 echo "## Fedora and PikaOS: the same warning, their own package manager"
 installer fedora
@@ -64,11 +139,13 @@ check out_has "Quickshell was built for Qt 6.12.0, your system has Qt 6.12.1; th
 installer pikaos
 check out_has "your system has Qt 6.12.1; the app drawer may crash. Run sudo apt update && sudo apt full-upgrade"
 
-echo "## matching Qt: no warning"
-echo "6.12.1" > "${t}/qt"
-installer arch
-check out_has "WARNINGS=0"
-check test "$(grep -c 'Quickshell was built' "${t}/out")" = 0
+echo "## matching Qt: no warning (Quickshell 0.3.2 prints \"built against\" even then)"
+for qt in "6.12.1 (built against 6.12.1)" "6.12.1"; do
+    echo "${qt}" > "${t}/qt"
+    installer arch
+    check out_has "WARNINGS=0"
+    check test "$(grep -c 'Quickshell was built' "${t}/out")" = 0
+done
 
 echo "## no quickshell installed: no warning, no error"
 mv "${bin}/quickshell" "${bin}/qs.off"
