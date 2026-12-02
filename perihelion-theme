@@ -1250,7 +1250,7 @@ def terminal_opacity(wall_l):
     return f"{0.80 + 0.14 * f:.2f}"
 
 
-def kitty_colors(t):
+def kitty_rows(t):
     """kitty's colors, laid out like a matugen kitty template,
     so Perihelion's fastfetch (Veyl OS's layout: OS = color1, WM = color2,
     PC and after = color3, Fedora logo = colors 4 and 7) follows the
@@ -1297,6 +1297,35 @@ def kitty_colors(t):
         ("inactive_tab_foreground", c["text"]), ("inactive_tab_background", c["mantle"]),
         ("active_border_color", g("primary")), ("inactive_border_color", c["overlay0"]),
     ]
+    if t["flavor"] != "material":
+        rows = palette_terminal(rows, t)
+    return rows
+
+
+def readable(h, lo=0.62):
+    """h itself when it reads on the dark terminal, else lifted to OKLCh
+    lightness lo (a light palette's accents, like Latte's)."""
+    L, C, H = lch(hex_rgb(h.lstrip("#")))
+    return h if L >= lo else oklch_hex(lo, C, H)
+
+
+def palette_terminal(rows, t):
+    """With a palette, fastfetch's sections and the distro logo are the
+    palette's own accents, exact (Catppuccin's blue is #8aadf4, not a tone
+    of it): OS color1 = accent 1, WM color2 = accent 2, PC color3 = accent 3,
+    and 4-6 (Arch/CachyOS logo 36, Fedora 34) the same three; the bright
+    slots are them a little lighter."""
+    a = [readable(t["accent"]), readable(t["accent2"]), readable(t["accent3"])]
+    bright = [readable(hsl_lighten(x, 6.0), 0.70) for x in a]
+    exact = {"color1": a[0], "color2": a[1], "color3": a[2],
+             "color4": a[0], "color5": a[1], "color6": a[2],
+             "color9": bright[0], "color10": bright[1], "color11": bright[2],
+             "color12": bright[0], "color13": bright[1], "color14": bright[2]}
+    return [(k, exact.get(k, v)) for k, v in rows]
+
+
+def kitty_colors(t):
+    rows = kitty_rows(t)
     head = [f"# kitty colors written by {MARKER} on every wallpaper change ({t['name']}),",
             "# laid out like a matugen kitty template. kitty.conf includes this",
             "# file; remove that line to keep your own colors."]
@@ -1801,7 +1830,8 @@ def main(argv=None):
         print(json.dumps({"source": value, "style": style, "palette": preset, "flavor": flavor,
                           "tint": theme.get("tint"), "accents": accents,
                           "votes": {k: round(v, 2) for k, v in votes.items() if v},
-                          "matugen": matugen_json(theme)}, indent=2, ensure_ascii=False))
+                          "matugen": matugen_json(theme),
+                          "terminal": dict(kitty_rows(theme))}, indent=2, ensure_ascii=False))
         return 0
 
     changed = []

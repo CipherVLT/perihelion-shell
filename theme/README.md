@@ -143,13 +143,16 @@ checkout finds `theme/palettes/` next to the script.
 
 The terminal follows the chosen style like everything else. Material You:
 matugen's own roles for the wallpaper (a light scheme still gets the same
-wallpaper's dark scheme for the terminal). A palette: tones of its three
-accents on its darkest shade, and matugen does not run at all, so switching
-Material You -> palette -> Material You leaves no colors of the other behind.
-Both are laid out like a matugen kitty template: color1 = base16 base08 (or
-accent 1) held bright enough to read, color2/3 = secondary/primary fixed-dim,
-color4-6 the template's dark tones lifted to read on the dark background
-(distro logos: Arch and CachyOS draw in 36, Fedora in 34/37). fastfetch keeps
+wallpaper's dark scheme for the terminal), laid out like a matugen kitty
+template: color1 = base16 base08 held bright enough to read, color2/3 =
+secondary/primary fixed-dim, color4-6 the template's dark tones lifted to read
+on the dark background. A palette: its own accents, exact (Catppuccin
+Macchiato's blue is #8aadf4), as color1/2/3 and again 4/5/6, on its darkest
+shade; a light palette's accents (Latte) are lifted just enough to read.
+matugen does not run for a palette, so switching Material You -> palette ->
+Material You leaves no colors of the other behind. Distro logos: Arch and
+CachyOS draw in 36 (color6, accent 3), Fedora in 34/37.
+`perihelion-theme --dry-run` prints the terminal colors it would write. fastfetch keeps
 Veyl OS's layout, which names terminal colors (OS 31, WM 32, PC and after 33),
 so it follows the wallpaper through kitty: there are no colors in its
 config.jsonc to rewrite.

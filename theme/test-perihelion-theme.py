@@ -535,6 +535,41 @@ try:
 finally:
     shutil.rmtree(tmp)
 
+# fastfetch's colors (kitty 1-3 the sections, 6 the Arch/CachyOS logo):
+# a palette's exact accents, lifted only when too dark for the terminal.
+tmp = tempfile.mkdtemp()
+try:
+    for pal in ("catppuccin-macchiato", "catppuccin-mocha", "gruvbox-dark", "catppuccin-latte"):
+        d = dry(tmp, "--color", "#3a6ad0", "--palette", pal, "--tint", "off")
+        m, term = d["matugen"], d["terminal"]
+        acc = [m["border_color"], m["cava_color"], m["matrix_color"]]
+        got = [term["color1"], term["color2"], term["color3"], term["color6"]]
+        if pal == "catppuccin-latte":
+            Ls = [pt.lch(pt.hex_rgb(h.lstrip("#")))[0] for h in got]
+            hues_kept = all(pt.hue_gap(pt.lch(pt.hex_rgb(a.lstrip("#")))[2], pt.lch(pt.hex_rgb(g.lstrip("#")))[2]) < 3
+                            for a, g in zip(acc + [acc[2]], got))
+            check(min(Ls) >= 0.615 and hues_kept, f"terminal, Latte: its accents' hues, lifted to read ({got})")
+        else:
+            check(got == acc + [acc[2]], f"terminal, {pal}: OS/WM/PC and the logo are the accents exactly ({got})")
+    fb = os.path.join(tmp, "fakebin")
+    os.makedirs(fb)
+    with open(os.path.join(fb, "matugen"), "w") as f:
+        f.write("#!/bin/sh\ncat <<'J'\n" + json.dumps({"colors": {
+            r: {"dark": {"color": h}} for r, h in (("primary", "#bfc6e1"), ("secondary", "#c5c6d2"),
+                                                     ("tertiary", "#ddbdd4"), ("surface", "#131315"),
+                                                     ("on_surface", "#e4e2e4"),
+                                                     ("on_tertiary_fixed_variant", "#573f52"))}}) + "\nJ\n")
+    os.chmod(os.path.join(fb, "matugen"), 0o755)
+    saved_path = os.environ["PATH"]
+    os.environ["PATH"] = fb + os.pathsep + saved_path
+    term = dry(tmp, "--color", "#3a6ad0", "--style", "material")["terminal"]
+    os.environ["PATH"] = saved_path
+    L6, _, H6 = pt.lch(pt.hex_rgb(term["color6"].lstrip("#")))
+    check(L6 >= 0.615 and pt.hue_gap(H6, pt.lch(pt.hex_rgb("573f52"))[2]) < 5,
+          f"terminal, Material You: the logo keeps the tertiary hue, readable ({term['color6']}, was #573f52)")
+finally:
+    shutil.rmtree(tmp)
+
 # Switching styles: Material You -> palette -> Material You. A palette run
 # never calls matugen, every target (the terminal and fastfetch's colors
 # included) changes, and coming back gives byte-for-byte the same files.
