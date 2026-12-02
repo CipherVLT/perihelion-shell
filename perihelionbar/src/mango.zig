@@ -46,6 +46,21 @@ fn writeAll(path: [*:0]const u8, data: []const u8) bool {
 /// colour list, a scroller proportion preset) are all far below this.
 pub const MAX_LINE = 1024;
 
+/// Keys Mango used to read and no longer does. Newer Mango reports each as
+/// "Unknown keyword" (mango -p fails; a running Mango skips the line and
+/// shows its config-error banner). Settings no longer offers them, and
+/// Doc.save() leaves their lines out, so a file Settings rewrites loses only
+/// those lines.
+///   dwindle_smart_resize: removed in mango 27f5a8e (0.19.1).
+pub const RETIRED_KEYS = [_][]const u8{"dwindle_smart_resize"};
+
+pub fn isRetiredKey(key: []const u8) bool {
+    for (RETIRED_KEYS) |k| {
+        if (std.mem.eql(u8, k, key)) return true;
+    }
+    return false;
+}
+
 /// A parsed `key = value` pair, with both sides trimmed. The slices point
 /// into the line buffer they were parsed from.
 pub const KV = struct {
@@ -124,13 +139,18 @@ pub const Doc = struct {
     }
 
     /// Writes the document back via a same-directory temp file + rename, so a
-    /// concurrent reload never observes a half-written file.
+    /// concurrent reload never observes a half-written file. Lines that set a
+    /// retired key (RETIRED_KEYS) are left out; every other line is written
+    /// as it is.
     pub fn save(self: *Doc) bool {
         if (self.path.len == 0) return false;
 
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(gpa);
         for (self.lines.items) |l| {
+            if (parseKV(l)) |kv| {
+                if (isRetiredKey(kv.key)) continue;
+            }
             buf.appendSlice(gpa, l) catch return false;
             buf.append(gpa, '\n') catch return false;
         }

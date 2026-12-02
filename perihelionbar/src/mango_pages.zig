@@ -1968,7 +1968,6 @@ const G_LAYOUT = [_]Group{
         oCmb(.layout, "dwindle_vertical_split", "1", &VSPLIT_LABELS, &SPLIT_VALUES, "Stacked splits open", ""),
         oTg(.layout, "dwindle_smart_split", false, "Split towards the pointer", "The pointer's position in the focused window picks the side."),
         oTg(.layout, "dwindle_preserve_split", false, "Keep split directions", "Closing a window doesn't reshuffle the others."),
-        oTg(.layout, "dwindle_smart_resize", false, "Resize towards the pointer", ""),
         oTg(.layout, "dwindle_manual_split", false, "Manual splits", ""),
     } },
     .{ .title = "Scroller", .opts = &.{
@@ -3431,6 +3430,54 @@ test "border_radius: shipped default, Settings default and the key Settings writ
     try t.expectEqualStrings("border_radius = 6", doc_appearance.line(1));
     try t.expectEqual(@as(i64, 6), doc_appearance.getInt("border_radius", -1));
     try t.expectEqual(@as(usize, 2), doc_appearance.lineCount());
+}
+
+test "option tables: no row writes a key Mango has retired" {
+    for (ALL_TABLES) |groups| {
+        for (groups) |*g| {
+            for (g.opts) |*o| try std.testing.expect(!mango.isRetiredKey(o.key));
+        }
+    }
+    for (LOOSE_OPTS) |opts| {
+        for (opts) |*o| try std.testing.expect(!mango.isRetiredKey(o.key));
+    }
+}
+
+extern "c" fn getpid() c_int;
+
+test "saving a config drops a retired key's line and nothing else" {
+    const t = std.testing;
+    var pb: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, "/tmp/perihelion-retired-test-{d}.conf", .{getpid()});
+    var doc: mango.Doc = .{};
+    defer doc.reset();
+    doc.load(path); // missing: empty, path remembered
+    const kept = [_][]const u8{
+        "# dwindle_smart_resize=1 (a comment stays)",
+        "dwindle_preserve_split = 1",
+        "",
+        "dwindle_smart_resize_extra = 1",
+        "dwindle_manual_split=0",
+    };
+    doc.appendLine(kept[0]);
+    doc.appendLine(kept[1]);
+    doc.appendLine("dwindle_smart_resize = 1");
+    doc.appendLine(kept[2]);
+    doc.appendLine("  dwindle_smart_resize=0");
+    doc.appendLine(kept[3]);
+    doc.appendLine(kept[4]);
+    try t.expect(doc.save());
+
+    var back: mango.Doc = .{};
+    defer back.reset();
+    back.load(path);
+    var zbuf: [129]u8 = undefined;
+    @memcpy(zbuf[0..path.len], path);
+    zbuf[path.len] = 0;
+    _ = std.c.unlink(zbuf[0..path.len :0].ptr);
+    try t.expectEqual(kept.len, back.lineCount());
+    for (kept, 0..) |want, i| try t.expectEqualStrings(want, back.line(i));
+    try t.expect(back.lineIndexOf("dwindle_smart_resize") == null);
 }
 
 // ---------------------------------------------------------------------

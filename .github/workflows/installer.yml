@@ -68,6 +68,9 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           bash tests/installer/e2e.sh "${{ matrix.wm }}"
+      - name: Every Mango key Settings can write passes mango -p (the Mango this distro ships)
+        if: matrix.wm == 'mango'
+        run: bash tests/installer/mango-keys-test.sh /usr/bin/perihelion-settings
       - name: The install log
         if: always()
         run: |
