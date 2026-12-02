@@ -154,7 +154,7 @@ Problems seen in testing:
 
 ### Quickshell built for another Qt
 
-Quickshell uses Qt's private API, so it has to run on the exact Qt it was built with, down to the patch release. When Qt is updated before your repository rebuilds Quickshell, `quickshell -V -v` prints both versions, for example `Qt: 6.12.1 (built against 6.12.0)`, and the installer's report warns about it. Check where you stand:
+Quickshell uses Qt's private API, so it has to run on the exact Qt it was built with, down to the patch release. `quickshell -V -v` prints both versions, for example `Qt: 6.12.1 (built against 6.12.0)`; it prints the "built against" part even when they match (`Qt: 6.12.1 (built against 6.12.1)` is fine). When Qt is updated before your repository rebuilds Quickshell the two differ, and the installer's report warns about it. Check where you stand:
 
 ```sh
 quickshell -V -v | grep '^Qt:'
@@ -172,16 +172,22 @@ A repository build of quickshell made after the Qt you have installed (compare i
 sudo pacman -S --needed base-devel git
 git clone https://gitlab.archlinux.org/archlinux/packaging/packages/quickshell.git
 cd quickshell
-# A pkgrel above the repo's 0.3.2-1 / 0.3.2-1.1 and below any rebuild
-# (0.3.2-1.2, 0.3.2-2): pacman keeps this build until the repo has a newer
-# one, then replaces it on its own. Check: vercmp 0.3.2-1.1.1 0.3.2-1.1 -> 1
-sed -i 's/^pkgrel=.*/pkgrel=1.1.1/' PKGBUILD
+git checkout 0.3.2-1      # the release you have (pacman -Q quickshell), without CachyOS's ".1"
+# The next pkgrel above the installed 0.3.2-1.1, so pacman counts this build
+# newer and keeps it until the repo has a newer one, then replaces it on its
+# own. makepkg takes a pkgrel only as integer[.integer] (1.1.1 is rejected).
+# Check: vercmp 0.3.2-1.2 0.3.2-1.1 -> 1
+sed -i 's/^pkgrel=.*/pkgrel=1.2/' PKGBUILD
 makepkg -si --syncdeps   # installs makedepends: cli11 cmake ninja qt6-shadertools spirv-tools vulkan-headers wayland-protocols
-quickshell -V -v | grep '^Qt:'   # must read "Qt: 6.12.1" with no "built against"
+quickshell -V -v | grep '^Qt:'   # both versions must match: "Qt: 6.12.1 (built against 6.12.1)"
 appdrawer restart
 ```
 
-Adjust the pkgrel when the repo's version differs from 0.3.2-1.1 (pick one that `vercmp` puts above the installed version and below the next rebuild). There is no need for `IgnorePkg`: that would also keep the real rebuild out. After the next Qt update, check `quickshell -V -v` again and repeat if the repo is behind once more. Building `quickshell-git` from the AUR also works, but it is a different (development) version that replaces the package.
+Adjust the pkgrel when your installed version differs from 0.3.2-1.1: raise the number after the dot by one (1.1 → 1.2, 1.2 → 1.3), or add `.1` when there is none (1 → 1.1). The installer's warning prints these commands with the right numbers filled in.
+
+A repository rebuild with exactly the same version as your build (CachyOS numbering its rebuild 0.3.2-1.2, say) does **not** replace it: pacman sees nothing newer. When `pacman -Si quickshell` shows your version with a Build Date after your Qt, take the repo build with `sudo pacman -S quickshell`. A higher version (0.3.2-1.3, 0.3.2-2, 0.3.3) replaces yours on the next `sudo pacman -Syu` without you doing anything.
+
+There is no need for `IgnorePkg`: that would also keep the real rebuild out. After the next Qt update, check `quickshell -V -v` again and repeat if the repo is behind once more. Building `quickshell-git` from the AUR also works, but it is a different (development) version that replaces the package.
 
 **(c) `QS_DISABLE_CRASH_HANDLER=1` only hides the crash dialog.** It does not fix the crash: Quickshell still dies, the drawer is gone until the next Super+A, and it can crash again. Perihelion's `appdrawer` already starts Quickshell this way and writes each crash to the session log (`~/.config/perihelionbar-config/logs/perihelion-session-start/trace.log`) instead of a dialog.
 
