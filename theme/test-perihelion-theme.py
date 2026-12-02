@@ -465,8 +465,26 @@ try:
     tl = open(tlog).read() if os.path.isfile(tlog) else ""
     check("palette custom/broken" in tl and "colors.background" in tl,
           "theme.log: the broken palette's reason is kept for runs with no terminal")
-    check(tl.rstrip().splitlines()[-1].split(" ", 2)[2].startswith("catppuccin #1e1e2e: "),
-          "theme.log: every run ends with one summary line")
+    last = tl.rstrip().splitlines()[-1].split(" ", 2)[2]
+    check(re.fullmatch(r"applied style=catppuccin wallpaper=#1e1e2e theme=\S+ accents=\S+ outputs=\S+ told=\S+", last)
+          is not None, f"theme.log: every run ends with one 'applied' line ({last})")
+    # Output sent into the log itself (the picker, Settings): no line twice.
+    with open(tlog, "a") as lf:
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=os.path.join(tmp, ".config"),
+                   XDG_CACHE_HOME=os.path.join(tmp, ".cache"),
+                   XDG_STATE_HOME=os.path.join(tmp, ".local", "state"),
+                   PERIHELION_THEME_SANDBOX=os.path.join(tmp, "sandbox.log"),
+                   PERIHELION_THEME_SHARE=os.path.join(tmp, "share"))
+        subprocess.run([sys.executable, "-I", SCRIPT, "--color", "#1e1e2f", "--force"], env=env,
+                       stdout=lf, stderr=lf, check=False)
+    tl2 = open(tlog).read()[len(tl):]
+    check(tl2.count("palette custom/broken") == 1 and tl2.count("applied style=") == 1
+          and "perihelion-theme: " not in tl2, "theme.log: output sent into the log is not written twice")
+    with open(tlog, "a") as lf:
+        lf.write("x" * (101 * 1024) + "\n")
+    run(tmp, "--color", "#1e1e30", "--force")
+    check(os.path.getsize(tlog) < 4096 and os.path.getsize(tlog + ".1") > 100 * 1024
+          and "applied style=" in open(tlog).read(), "theme.log: past 100 KB it moves to theme.log.1")
     sb = open(os.path.join(tmp, "sandbox.log")).read()
     check("signal SIGUSR1 perihelion-bar" in sb and "signal SIGUSR1 perihelion-shell" in sb,
           "reload: the bar and the shell are told (SIGUSR1)")

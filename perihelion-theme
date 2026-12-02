@@ -1503,27 +1503,41 @@ def ensure_mango_source(conf):
 # without the file a failure is invisible.
 STATE = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
 LOG_PATH = os.path.join(STATE, "perihelionbar", "theme.log")
-LOG_MAX = 32 * 1024
+LOG_MAX = 100 * 1024  # then theme.log.1 takes it over (one old file kept)
 # Tests set this to a file: reload signals and commands (kitty, btop, the bar,
 # Mango, mako, gsettings) are written there instead of reaching the real
 # desktop the tests run on.
 SANDBOX = os.environ.get("PERIHELION_THEME_SANDBOX")
 
 
+# PIDs told to reload in this run ("perihelion-bar:1234"), for the summary.
+TOLD = []
+
+
+def fd_is_log(fd):
+    """True when fd already writes into theme.log (the picker and Settings
+    send this script's output there): then nothing is echoed to it twice."""
+    try:
+        a, b = os.fstat(fd), os.stat(LOG_PATH)
+        return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    except OSError:
+        return False
+
+
 def log(msg, echo=True):
-    if echo:
-        print(f"perihelion-theme: {msg}", file=sys.stderr)
     try:
         os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
         if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > LOG_MAX:
-            with open(LOG_PATH, encoding="utf-8", errors="replace") as f:
-                keep = f.read()[-LOG_MAX // 2:]
-            with open(LOG_PATH, "w", encoding="utf-8") as f:
-                f.write(keep[keep.find("\n") + 1:])
+            # Copy, then empty in place: a shell holding theme.log open for
+            # appending (the picker's 2>>) keeps writing to the live file.
+            shutil.copyfile(LOG_PATH, LOG_PATH + ".1")
+            open(LOG_PATH, "w").close()
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
     except OSError:
         pass
+    if echo and not fd_is_log(2):
+        print(f"perihelion-theme: {msg}", file=sys.stderr)
 
 
 def sandboxed(what):
@@ -1582,6 +1596,7 @@ def signal_procs(names, sig):
             try:
                 os.kill(int(pid), sig)
                 sent += 1
+                TOLD.append(f"{name}:{pid}")
             except (OSError, ValueError) as e:
                 log(f"could not signal {name} ({pid}): {e}")
     return sent
@@ -1889,8 +1904,11 @@ def main(argv=None):
     write(stamp_path, stamp)
     summary = (f"{theme['name']}{', tinted' if theme.get('tint') else ''}, accents "
                f"{', '.join(accents)}" + (f" ({', '.join(changed)} updated)" if changed else ""))
-    print("perihelion-theme: " + summary)
-    log(f"{style} {value}: {summary}", echo=False)
+    if not fd_is_log(1):
+        print("perihelion-theme: " + summary)
+    log(f"applied style={style} wallpaper={value} theme={theme['name'].replace(' ', '_')} "
+        f"accents={','.join(accents)} outputs={','.join(c.replace(' ', '_') for c in changed) or 'unchanged'} "
+        f"told={','.join(TOLD) or 'none'}", echo=False)
     return 0
 
 

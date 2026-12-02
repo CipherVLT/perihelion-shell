@@ -60,14 +60,14 @@ fi
 
 # Recolor the bar, widgets, app drawer, launcher, Strata and borders with the
 # Catppuccin colors closest to this wallpaper (quick no-op when unchanged).
-# perihelion-theme notes its own failures in theme.log; its stderr goes there
-# too, so even a crash before it can log says why.
+# All of perihelion-theme's output goes to theme.log (it writes each line
+# there once), so even a crash before it can log says why.
+log_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/perihelionbar"
+mkdir -p "${log_dir}" 2>/dev/null || true
 if command -v perihelion-theme >/dev/null; then
-    log_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/perihelionbar"
-    mkdir -p "${log_dir}" 2>/dev/null || true
-    if [[ -d ${log_dir} && -w ${log_dir} ]]; then
-        setsid -f perihelion-theme >/dev/null 2>>"${log_dir}/theme.log"
-    else
-        setsid -f perihelion-theme >/dev/null 2>&1
-    fi
+    setsid -f perihelion-theme >>"${log_dir}/theme.log" 2>&1 ||
+        echo "perihelion-wallpaper: could not start perihelion-theme" >&2
+else
+    printf '%s perihelion-wallpaper: perihelion-theme is not installed; colors not updated\n' \
+        "$(date '+%F %T')" >>"${log_dir}/theme.log" 2>/dev/null || true
 fi
