@@ -190,6 +190,16 @@ echo 134 > "${t}/rc"
 drawer start
 check grep -q 'appdrawer: quickshell crashed (signal 6) (Qt 6.12.1); details: quickshell log -c appdrawer' "${log}"
 
+echo "## any other exit with matching Qt: not called a mismatch; 255 is a status, not a signal"
+echo "6.12.1 (built against 6.12.1)" > "${t}/qt"
+echo 255 > "${t}/rc"
+drawer start
+check grep -q 'appdrawer: quickshell exited with status 255 (Qt 6.12.1); details: quickshell log -c appdrawer' "${log}"
+check test "$(grep -c 'mismatch' "${log}")" = 0
+echo 139 > "${t}/rc"
+drawer start
+check grep -q 'appdrawer: quickshell crashed (signal 11) (Qt 6.12.1); details: quickshell log -c appdrawer' "${log}"
+
 echo "## stopped normally (quickshell kill, logout): nothing logged"
 for rc in 0 143; do
     echo "${rc}" > "${t}/rc"

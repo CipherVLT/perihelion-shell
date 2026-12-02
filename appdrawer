@@ -67,12 +67,18 @@ launch_daemon() {
         case $rc in
             0 | 129 | 130 | 143) ;; # normal exit, or stopped (HUP, INT, TERM: `quickshell kill`, logout)
             *)
+                # "Qt: 6.12.1 (built against 6.12.0)": Quickshell prints the
+                # "(built against ...)" part even when both match, so compare.
                 qt=$(NO_COLOR=1 timeout 10 "$QS" -V -v 2>/dev/null | sed -n 's/^Qt: //p' | head -n 1)
-                if [ "$rc" -gt 128 ]; then how="crashed (signal $((rc - 128)))"; else how="exited with status $rc"; fi
-                case $qt in
-                    *"built against"*) log "quickshell $how; Qt $qt: a Qt version mismatch, see docs/install (Troubleshooting)" ;;
-                    *) log "quickshell $how${qt:+ (Qt $qt)}; details: quickshell log $SEL_FLAG $SEL_VAL" ;;
-                esac
+                run=${qt%% *}
+                built=$(printf '%s\n' "$qt" | sed -n 's/.*(built against \([0-9][0-9.]*\)).*/\1/p')
+                # 128+N is signal N (Linux has 64); 255 and the like are exit statuses.
+                if [ "$rc" -gt 128 ] && [ "$rc" -le 192 ]; then how="crashed (signal $((rc - 128)))"; else how="exited with status $rc"; fi
+                if [ -n "$built" ] && [ "$run" != "$built" ]; then
+                    log "quickshell $how; Qt $qt: a Qt version mismatch, see docs/install (Troubleshooting)"
+                else
+                    log "quickshell $how${run:+ (Qt $run)}; details: quickshell log $SEL_FLAG $SEL_VAL"
+                fi
                 ;;
         esac
     ) >/dev/null 2>&1 </dev/null &
