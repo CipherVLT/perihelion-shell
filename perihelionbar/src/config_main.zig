@@ -1532,6 +1532,19 @@ fn signalPidfile(path: [:0]const u8, warn: bool) void {
 /// zombie — mirrors welcome_main.zig's launchArgv. This file otherwise only
 /// has runCaptured's single-fork wait-for-output shape, which isn't right
 /// for "start the bar and don't wait around for it."
+/// perihelion-theme with all of its output appended to
+/// ~/.local/state/perihelionbar/theme.log (it writes each line there once),
+/// so a run started from here never fails silently. If the script is
+/// missing, the shell's "not found" lands in the same file.
+const THEME_RUN_SH: [:0]const u8 =
+    "d=\"${XDG_STATE_HOME:-$HOME/.local/state}/perihelionbar\"; " ++
+    "mkdir -p \"$d\" && exec perihelion-theme --force >>\"$d/theme.log\" 2>&1; " ++
+    "exec perihelion-theme --force";
+
+fn launchThemeRun() void {
+    launchDetached(&.{ "sh", "-c", THEME_RUN_SH });
+}
+
 fn launchDetached(argv: []const [:0]const u8) void {
     if (argv.len == 0 or argv.len > 14) return;
     const pid = spawn.forkChild(.detached);
@@ -1845,7 +1858,7 @@ fn onAutoThemeChanged(sw: *gtk.GtkSwitch, _: *gtk.GParamSpec, _: ?*anyopaque) ca
     live_auto_theme = if (gtk.gtk_switch_get_active(sw) != 0) "matugen" else "manual";
     saveAndSignal();
     // Perihelion: recolor right away from the current wallpaper.
-    if (std.mem.eql(u8, live_auto_theme, "matugen")) launchDetached(&.{ "perihelion-theme", "--force" });
+    if (std.mem.eql(u8, live_auto_theme, "matugen")) launchThemeRun();
 }
 
 fn buildAutoThemeRow(group: *gtk.AdwPreferencesGroup) void {
@@ -1913,7 +1926,7 @@ fn saveThemeSettings() void {
         if (live_theme_glass) "on" else "off",
     }) catch return;
     if (writeFileAll(theme_path, text)) {
-        launchDetached(&.{ "perihelion-theme", "--force" });
+        launchThemeRun();
     } else {
         logging.err("config: could not write {s}", .{theme_path});
     }
