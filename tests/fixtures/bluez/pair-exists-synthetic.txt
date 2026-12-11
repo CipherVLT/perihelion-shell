@@ -1,0 +1,2 @@
+Attempting to pair with 00:11:22:33:44:02
+Failed to pair: org.bluez.Error.AlreadyExists

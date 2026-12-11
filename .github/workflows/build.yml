@@ -111,6 +111,9 @@ jobs:
       - name: Unit-test Settings > Sound's parsers (pactl JSON, pw-metadata, pw-top, pw-cli, bluetoothctl; real fixtures)
         working-directory: perihelionbar
         run: /opt/zig/zig build test-audio
+      - name: Unit-test Settings > Bluetooth's parsers (bluetoothctl show/devices/info, monitor, results; real fixtures)
+        working-directory: perihelionbar
+        run: /opt/zig/zig build test-bluez
       - name: "Check the Mango config: Super+I Glance, Super+L lock, the session starter (or the older autostart lines)"
         working-directory: perihelionbar
         run: /opt/zig/zig build test-mango-config

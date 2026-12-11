@@ -1,0 +1,5 @@
+Attempting to pair with 00:11:22:33:44:0B
+[CHG] Device 00:11:22:33:44:0B Connected: yes
+[CHG] Device 00:11:22:33:44:0B Bonded: yes
+[CHG] Device 00:11:22:33:44:0B Paired: yes
+Pairing successful

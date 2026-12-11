@@ -1,0 +1,11 @@
+Device 00:11:22:33:44:0B (random)
+	Name: Desk Keyboard
+	Alias: Desk Keyboard
+	Appearance: 0x03c1 (961)
+	Icon: input-keyboard
+	Paired: no
+	Bonded: no
+	Trusted: no
+	Blocked: no
+	Connected: no
+	LegacyPairing: no

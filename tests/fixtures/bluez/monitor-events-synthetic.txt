@@ -1,0 +1,8 @@
+Waiting to connect to bluetoothd...[19P[0;94m[bluetoothctl]> [0m[K[[0;92mNEW[0m] Media /org/bluez/hci0 
+[0;94m[bluetoothctl]> [0m[KFailed to register agent: org.bluez.Error.InvalidArguments
+[0;94m[bluetoothctl]> [0m[K[[0;93mCHG[0m] Device 00:11:22:33:44:02 Connected: yes
+[0;94m[Nothing Headphone (1)]> [0m[K[[0;93mCHG[0m] Device 00:11:22:33:44:02 Battery Percentage: 0x4b (75)
+[0;94m[Nothing Headphone (1)]> [0m[K[[0;92mNEW[0m] Device 00:11:22:33:44:0A 00-11-22-33-44-0A
+[0;94m[bluetoothctl]> [0m[K[[0;93mCHG[0m] Controller 00:11:22:33:44:00 Discovering: yes
+[0;94m[bluetoothctl]> [0m[K[[0;91mDEL[0m] Device 00:11:22:33:44:0A 00-11-22-33-44-0A
+[0;94m[bluetoothctl]> [0m[K	SupportedUUIDs: 0000110a-0000-1000-8000-00805f9b34fb

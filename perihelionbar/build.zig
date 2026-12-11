@@ -313,6 +313,22 @@ pub fn build(b: *Build) !void {
     const audio_tests = b.addTest(.{ .root_module = audio_test_mod, .use_llvm = true, .use_lld = true });
     const audio_test_step = b.step("test-audio", "Run src/audio.zig unit tests");
     audio_test_step.dependOn(&b.addRunArtifact(audio_tests).step);
+    // `zig build test-bluez`: src/bluez.zig, Settings > Bluetooth's
+    // bluetoothctl parsers, on tests/fixtures/bluez (real captures with
+    // made-up addresses, plus *-synthetic files).
+    const bluez_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/bluez.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (BLUEZ_FIXTURES) |name| {
+        bluez_test_mod.addAnonymousImport(b.fmt("fx/{s}", .{name}), .{
+            .root_source_file = b.path(b.fmt("../tests/fixtures/bluez/{s}", .{name})),
+        });
+    }
+    const bluez_tests = b.addTest(.{ .root_module = bluez_test_mod, .use_llvm = true, .use_lld = true });
+    const bluez_test_step = b.step("test-bluez", "Run src/bluez.zig unit tests");
+    bluez_test_step.dependOn(&b.addRunArtifact(bluez_tests).step);
     // `zig build test-updater`: Settings > Updates' rules (versions, release
     // JSON, URLs and the redirect host, SHA256SUMS, tar listing, manifest
     // against the allowlist, argv, buttons), on made-up data only.
@@ -494,7 +510,17 @@ const AUDIO_FIXTURES = [_][]const u8{
     "settings.txt",                  "pw-top.txt",             "info-synthetic.json",
     "sinks-synthetic.json",          "sources-synthetic.json", "sink-inputs-synthetic.json",
     "source-outputs-synthetic.json", "cards-synthetic.json",   "pw-top-synthetic.txt",
-    "process-latency-synthetic.txt", "bt-info-synthetic.txt",
-    "urrt2/info.json",               "urrt2/sinks.json",       "urrt2/sources.json",
-    "urrt2/cards.json",              "urrt2/settings.txt",     "urrt2/pw-top.txt",
+    "process-latency-synthetic.txt", "bt-info-synthetic.txt",  "urrt2/info.json",
+    "urrt2/sinks.json",              "urrt2/sources.json",     "urrt2/cards.json",
+    "urrt2/settings.txt",            "urrt2/pw-top.txt",
+};
+
+/// tests/fixtures/bluez files src/bluez.zig's tests embed (as "fx/<name>").
+const BLUEZ_FIXTURES = [_][]const u8{
+    "show.txt",                     "devices.txt",                  "devices-paired.txt",
+    "devices-connected.txt",        "info-1.txt",                   "info-2.txt",
+    "monitor.txt",                  "info-connected-synthetic.txt", "info-keyboard-synthetic.txt",
+    "devices-nearby-synthetic.txt", "show-blocked-synthetic.txt",   "show-none-synthetic.txt",
+    "monitor-events-synthetic.txt", "pair-ok-synthetic.txt",        "pair-failed-synthetic.txt",
+    "pair-exists-synthetic.txt",    "connect-failed-synthetic.txt", "connect-ok-synthetic.txt",
 };
