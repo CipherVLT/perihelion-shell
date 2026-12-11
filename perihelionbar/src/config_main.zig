@@ -32,6 +32,8 @@ const hypr = @import("hyprland.zig");
 const hypr_pages = @import("hypr_pages.zig");
 const mango_pages = @import("mango_pages.zig");
 const network_page = @import("network_page.zig");
+const subproc = @import("subproc.zig");
+const volume = @import("volume.zig");
 const desk = @import("desk_theme.zig");
 const logging = @import("logging.zig");
 const singleton = @import("singleton.zig");
@@ -3389,7 +3391,7 @@ fn buildIconRow(group: *gtk.AdwPreferencesGroup) void {
 
 // ---------------------------------------------------------------------
 // Volume device selection — discovers PipeWire sinks via `pactl list sinks
-// short` (same runCaptured fork/exec/pipe-capture as monitors above) so the
+// short`, asynchronously (subproc.zig: the window never waits on it) so the
 // module, mixer, wheel and OSD can follow a specific device (e.g. a USB DAC
 // whose knob drives it directly, bypassing the default sink). Blank means
 // the default output. Applies live — every poll/fetch/set reads it fresh,
@@ -3417,58 +3419,91 @@ const SinkEntry = struct {
 var sink_entries: [MAX_SINK_ENTRIES]SinkEntry = undefined;
 var sink_entry_count: usize = 0;
 
-/// Missing pactl / no sinks / unparseable leaves sink_entry_count at 0 — the
-/// combo then offers only "Default output", which is also the correct
-/// fallback for an unmatched saved value.
-fn discoverVolumeSinks() void {
+/// The Volume Device row, filled in when `pactl list sinks short` answers.
+/// Until then (and when pactl is missing, fails or hangs for 5 s and is
+/// killed) it offers "Default output" and the saved device, so the saved
+/// choice shows and stays saved.
+var g_volume_sink_row: ?*gtk.AdwComboRow = null;
+/// True while the row's model is being replaced: GTK reports a selection
+/// change then, which is not the user's.
+var g_volume_sink_updating = false;
+/// The saved device's name, owned here (live_volume_sink points at it once
+/// the user picks one, so refilling sink_entries never changes it).
+var g_volume_sink_buf: [MAX_SINK_NAME]u8 = undefined;
+
+const VOLUME_SINKS_ARGV = [_]?[*:0]const u8{ "pactl", "list", "sinks", "short", null };
+
+fn startVolumeSinkQuery() void {
     sink_entry_count = 0;
-    const output = runCaptured(&.{ "pactl", "list", "sinks", "short" }, 3000) orelse return;
-    defer gpa.free(output);
-    // `ID\tNAME\tDRIVER…` per line — the name is the second tab field.
-    var lines = std.mem.splitScalar(u8, output, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \t\r");
-        if (line.len == 0) continue;
-        const tab1 = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
-        const rest = line[tab1 + 1 ..];
-        const tab2 = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
-        const name = rest[0..tab2];
-        if (name.len == 0 or sink_entry_count >= MAX_SINK_ENTRIES) continue;
-        sink_entries[sink_entry_count].setName(name);
-        sink_entry_count += 1;
+    _ = subproc.run(&VOLUME_SINKS_ARGV, 5000, onVolumeSinks);
+}
+
+fn onVolumeSinks(ok: bool, output: []const u8) void {
+    sink_entry_count = 0;
+    if (ok) {
+        var lines = std.mem.splitScalar(u8, output, '\n');
+        while (lines.next()) |line| {
+            const name = volume.shortSinkName(line) orelse continue;
+            if (sink_entry_count >= MAX_SINK_ENTRIES) break;
+            sink_entries[sink_entry_count].setName(name);
+            sink_entry_count += 1;
+        }
     }
+    fillVolumeSinkRow();
+}
+
+/// Sets the row's choices from sink_entries and selects the saved device.
+/// A saved device that isn't listed (unplugged, or the list not in yet)
+/// stays as its own entry rather than silently becoming the default.
+fn fillVolumeSinkRow() void {
+    const row = g_volume_sink_row orelse return;
+    var buf: [MAX_SINK_ENTRIES + 3]?[*:0]const u8 = undefined;
+    buf[0] = "Default output";
+    var n: usize = 1;
+    var selected_idx: c_uint = 0;
+    for (sink_entries[0..sink_entry_count]) |*e| {
+        buf[n] = e.name().ptr;
+        if (std.mem.eql(u8, e.name(), live_volume_sink)) selected_idx = @intCast(n);
+        n += 1;
+    }
+    var saved_z: [MAX_SINK_NAME + 1]u8 = undefined;
+    if (selected_idx == 0 and live_volume_sink.len > 0 and live_volume_sink.len <= MAX_SINK_NAME) {
+        @memcpy(saved_z[0..live_volume_sink.len], live_volume_sink);
+        saved_z[live_volume_sink.len] = 0;
+        buf[n] = @ptrCast(&saved_z);
+        selected_idx = @intCast(n);
+        n += 1;
+    }
+    buf[n] = null;
+    g_volume_sink_updating = true;
+    defer g_volume_sink_updating = false;
+    gtk.adw_combo_row_set_model(row, @ptrCast(gtk.gtk_string_list_new(@ptrCast(&buf))));
+    gtk.adw_combo_row_set_selected(row, selected_idx);
 }
 
 fn onVolumeSinkChanged(row: *gtk.AdwComboRow, _: *gtk.GParamSpec, _: ?*anyopaque) callconv(.c) void {
+    if (g_volume_sink_updating) return;
     const idx = gtk.adw_combo_row_get_selected(row);
     if (idx == 0) {
         live_volume_sink = "";
+    } else if (idx - 1 < sink_entry_count) {
+        const name = sink_entries[idx - 1].name();
+        @memcpy(g_volume_sink_buf[0..name.len], name);
+        live_volume_sink = g_volume_sink_buf[0..name.len];
     } else {
-        const entry_idx = idx - 1;
-        if (entry_idx >= sink_entry_count) return;
-        live_volume_sink = sink_entries[entry_idx].name();
+        return; // the saved, unlisted device: already what is saved
     }
     saveAndSignal();
 }
 
 fn buildVolumeSinkRow(group: *gtk.AdwPreferencesGroup) void {
-    discoverVolumeSinks();
-
     const row = gtk.adw_combo_row_new();
     gtk.adw_preferences_row_set_title(@ptrCast(row), "Volume Device");
     gtk.adw_action_row_set_subtitle(@ptrCast(row), "Which output the module, mixer, wheel and OSD follow. Pick a USB DAC if its knob drives it directly. Applies live.");
-
-    var buf: [MAX_SINK_ENTRIES + 2]?[*:0]const u8 = undefined;
-    buf[0] = "Default output";
-    var selected_idx: c_uint = 0;
-    for (sink_entries[0..sink_entry_count], 0..) |*e, i| {
-        buf[i + 1] = e.name().ptr;
-        if (std.mem.eql(u8, e.name(), live_volume_sink)) selected_idx = @intCast(i + 1);
-    }
-    buf[sink_entry_count + 1] = null;
-    gtk.adw_combo_row_set_model(row, @ptrCast(gtk.gtk_string_list_new(@ptrCast(&buf))));
-    gtk.adw_combo_row_set_selected(row, selected_idx);
+    g_volume_sink_row = row;
+    fillVolumeSinkRow();
     _ = gtk.g_signal_connect_data(@ptrCast(row), "notify::selected", @ptrCast(&onVolumeSinkChanged), null, null, 0);
+    startVolumeSinkQuery();
 
     gtk.adw_preferences_group_add(group, @ptrCast(row));
 }
