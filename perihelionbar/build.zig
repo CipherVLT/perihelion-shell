@@ -495,4 +495,6 @@ const AUDIO_FIXTURES = [_][]const u8{
     "sinks-synthetic.json",          "sources-synthetic.json", "sink-inputs-synthetic.json",
     "source-outputs-synthetic.json", "cards-synthetic.json",   "pw-top-synthetic.txt",
     "process-latency-synthetic.txt", "bt-info-synthetic.txt",
+    "urrt2/info.json",               "urrt2/sinks.json",       "urrt2/sources.json",
+    "urrt2/cards.json",              "urrt2/settings.txt",     "urrt2/pw-top.txt",
 };

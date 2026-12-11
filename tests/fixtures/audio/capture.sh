@@ -3,14 +3,15 @@
 # the machine it runs on, with serial numbers and machine identifiers taken
 # out (object/device serials, bus paths, PCI and USB addresses, Bluetooth
 # addresses, process ids, machine and session ids, the user's and host's
-# names). Read-only towards PipeWire: it only lists.
+# names). Read-only towards PipeWire: it only lists. wpctl.txt is kept for
+# comparing by eye; no parser reads it.
 #   tests/fixtures/audio/capture.sh [OUTDIR]   (default: this directory)
 # The files named *-synthetic.* are written by hand and are not touched.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here}
 [ -d "$out" ] || { echo "no such directory: $out"; exit 1; }
-for t in pactl pw-metadata pw-top python3; do
+for t in pactl pw-metadata pw-top wpctl python3; do
     command -v "$t" > /dev/null || { echo "needs $t"; exit 1; }
 done
 
@@ -24,6 +25,7 @@ done
 pactl -f json info > "$t/info.json"
 pw-metadata -n settings > "$t/settings.txt"
 timeout 10 pw-top -b -n 2 > "$t/pw-top.txt"
+wpctl status > "$t/wpctl.txt"
 
 python3 -I - "$t" "$out" "$(id -un)" "$(uname -n)" "$HOME" << 'EOF'
 import json, os, re, sys
@@ -36,6 +38,7 @@ def scrub(s):
     s = s.replace(home, '/home/user')
     s = re.sub(r'\b%s\b' % re.escape(user), 'user', s)
     s = re.sub(r'\b%s\b' % re.escape(host), 'host', s)
+    s = re.sub(r'\b(pid|cookie):\d+', r'\1:0', s)
     s = re.sub(r'([0-9A-Fa-f]{2}[:_]){5}[0-9A-Fa-f]{2}', '00:11:22:33:44:55', s)
     def pci(m):
         return pci_map.setdefault(m.group(0), 'pci-0000_%02x_00.%d' % (len(pci_map) + 1, 0))

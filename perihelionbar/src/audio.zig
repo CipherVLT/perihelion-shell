@@ -525,6 +525,10 @@ pub const Live = struct {
     driver_len: usize = 0,
     quantum: u32 = 0,
     rate: u32 = 0,
+    /// The driver's sample format as pw-top shows it ("S24LE", "F32P"),
+    /// what the device really runs at; "" when pw-top shows none.
+    format: [16]u8 = undefined,
+    format_len: usize = 0,
     /// The driver's B/Q as a percentage: how much of each cycle the graph
     /// spent processing.
     dsp_load: f64 = 0,
@@ -538,6 +542,9 @@ pub const Live = struct {
     }
     pub fn driverName(self: *const Live) []const u8 {
         return self.driver[0..self.driver_len];
+    }
+    pub fn formatName(self: *const Live) []const u8 {
+        return self.format[0..self.format_len];
     }
 };
 
@@ -580,6 +587,10 @@ pub fn parsePwTop(text: []const u8, focus: []const u8) Live {
         live.quantum = quant;
         live.rate = rate;
         live.dsp_load = (std.fmt.parseFloat(f64, cols[7]) catch 0) * 100.0;
+        // FORMAT's first word ("S24LE 2 48000"), when there is one.
+        const fmt = toks.next() orelse "";
+        live.format_len = @min(fmt.len, live.format.len);
+        @memcpy(live.format[0..live.format_len], fmt[0..live.format_len]);
         live.driver_len = @min(name.len, live.driver.len);
         @memcpy(live.driver[0..live.driver_len], name[0..live.driver_len]);
     }
@@ -759,6 +770,16 @@ const fx = struct {
     const pw_top_synthetic = @embedFile("fx/pw-top-synthetic.txt");
     const process_latency_synthetic = @embedFile("fx/process-latency-synthetic.txt");
     const bt_info_synthetic = @embedFile("fx/bt-info-synthetic.txt");
+    /// The same machine with the UR-RT2 plugged in, on its Pro Audio
+    /// profile, and every node suspended (nothing playing).
+    const urrt2 = struct {
+        const info = @embedFile("fx/urrt2/info.json");
+        const sinks = @embedFile("fx/urrt2/sinks.json");
+        const sources = @embedFile("fx/urrt2/sources.json");
+        const cards = @embedFile("fx/urrt2/cards.json");
+        const settings = @embedFile("fx/urrt2/settings.txt");
+        const pw_top = @embedFile("fx/urrt2/pw-top.txt");
+    };
 };
 
 fn arena() std.heap.ArenaAllocator {
@@ -784,6 +805,52 @@ test "real session: Dummy Output is the default sink, UR-RT2 Mic the default sou
     try testing.expect(sources[0].is_default);
     try testing.expect(sources[0].virtual);
     try testing.expectEqual(@as(u32, 35), sources[0].object_id);
+}
+
+test "real session with the UR-RT2: Pro Audio output, loopback mic as the default input" {
+    var a = arena();
+    defer a.deinit();
+    const u = fx.urrt2;
+    const info = parseInfo(a.allocator(), u.info).?;
+    const out_name = "alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0";
+    try testing.expectEqualStrings(out_name, info.default_sink);
+    try testing.expectEqualStrings("ur_rt2_mic", info.default_source);
+    const sinks = parseDevices(a.allocator(), u.sinks, .sink, info.default_sink);
+    try testing.expectEqual(@as(usize, 1), sinks.len);
+    try testing.expectEqualStrings("Steinberg UR-RT2 Pro", sinks[0].description);
+    try testing.expect(sinks[0].is_default);
+    try testing.expect(!sinks[0].virtual);
+    // Its own input and the loopback filter fed from it; no monitors.
+    const sources = parseDevices(a.allocator(), u.sources, .source, info.default_source);
+    try testing.expectEqual(@as(usize, 2), sources.len);
+    try testing.expectEqualStrings("ur_rt2_mic", sources[0].name);
+    try testing.expect(sources[0].is_default and sources[0].virtual);
+    try testing.expectEqualStrings("Steinberg UR-RT2 Pro", sources[1].description);
+    try testing.expect(!sources[1].is_default and !sources[1].virtual);
+
+    const cards = parseCards(a.allocator(), u.cards);
+    try testing.expectEqual(@as(usize, 3), cards.len);
+    var seen: u8 = 0;
+    for (cards) |c| {
+        if (std.mem.indexOf(u8, c.description, "UR-RT2") != null) {
+            try testing.expectEqualStrings("pro-audio", c.active_profile);
+            seen += 1;
+        } else {
+            try testing.expectEqualStrings("off", c.active_profile);
+            seen += 10;
+        }
+    }
+    try testing.expectEqual(@as(u8, 21), seen);
+
+    const e = parseSettings(u.settings);
+    try testing.expectEqual(@as(u32, 48000), e.rate);
+    try testing.expectEqual(@as(u32, 1024), e.quantum);
+    try testing.expectEqual(@as(?usize, 0), presetFor(e.allowedRates()));
+    // Everything suspended: pw-top reads, but no driver is running.
+    const live = parsePwTop(u.pw_top, out_name);
+    try testing.expect(live.ok);
+    try testing.expectEqual(@as(u32, 0), live.quantum);
+    try testing.expectEqualStrings("", live.formatName());
 }
 
 test "real session: game streams and the loopback's capture stream" {
@@ -941,6 +1008,7 @@ test "pw-top on the real session: Dummy Output drives at 256/48000" {
     const live = parsePwTop(fx.pw_top, "auto_null");
     try testing.expect(live.ok);
     try testing.expectEqualStrings("auto_null", live.driverName());
+    try testing.expectEqualStrings("F32P", live.formatName());
     try testing.expectEqual(@as(u32, 256), live.quantum);
     try testing.expectEqual(@as(u32, 48000), live.rate);
     try testing.expectEqual(@as(u64, 0), live.xruns);
@@ -951,6 +1019,7 @@ test "pw-top with xruns: second block only, focus on the default output" {
     const focus = "alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0";
     const live = parsePwTop(fx.pw_top_synthetic, focus);
     try testing.expectEqualStrings(focus, live.driverName());
+    try testing.expectEqualStrings("S32LE", live.formatName());
     try testing.expectEqual(@as(u32, 1024), live.quantum);
     try testing.expectEqual(@as(u64, 7), live.xruns); // 4 + 1 + 2, not the first block's 3
     try testing.expect(@abs(live.dsp_load - 5.0) < 0.001);
