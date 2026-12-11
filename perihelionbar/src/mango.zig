@@ -52,7 +52,10 @@ pub const MAX_LINE = 1024;
 /// Doc.save() leaves their lines out, so a file Settings rewrites loses only
 /// those lines.
 ///   dwindle_smart_resize: removed in mango 27f5a8e (0.19.1).
-pub const RETIRED_KEYS = [_][]const u8{"dwindle_smart_resize"};
+///   drag_tile_small: removed in mango cd31d29 (0.19.10); the shrink while
+///     dragging now always happens when drag_tile_to_tile is on (it was
+///     on by default).
+pub const RETIRED_KEYS = [_][]const u8{ "dwindle_smart_resize", "drag_tile_small" };
 
 pub fn isRetiredKey(key: []const u8) bool {
     for (RETIRED_KEYS) |k| {

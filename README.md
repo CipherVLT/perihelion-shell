@@ -269,7 +269,7 @@ Mango then shows a plain locked background. Nothing on the desktop takes input, 
 
 **Perihelion Bar Welcome** (`perihelionbar-welcome`): a first-login tour with update and Settings shortcuts, a few optional extras (audio effects, graphics apps, video players, text editors), the keybindings and the project links.
 
-**Perihelion Settings** (`perihelion-settings`): the bar's look and modules, the dock, desktop cards, colours, Updates, and pages for your window manager (keys, monitors, animations, rules, autostart, environment). On MangoWM it edits `~/.config/mango/cfg/` directly.
+**Perihelion Settings** (`perihelion-settings`): the bar's look and modules, the dock, desktop cards, colours, Updates, and pages for your window manager (keys, monitors, animations, rules, autostart, environment). On MangoWM it edits `~/.config/mango/cfg/` directly. When a newer Mango stops reading a key Settings used to write (`dwindle_smart_resize` in 0.19.1, `drag_tile_small` in 0.19.10), Settings no longer offers it and drops its line the next time it saves that file, so Mango shows no config error for it.
 
 ## Keybindings
 
