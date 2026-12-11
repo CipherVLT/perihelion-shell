@@ -25,6 +25,17 @@ pub fn muteLine(line: []const u8) ?bool {
     return std.mem.eql(u8, std.mem.trim(u8, line["Mute:".len..], " \t"), "yes");
 }
 
+/// The sink name in one line of `pactl list sinks short`
+/// ("ID<TAB>NAME<TAB>DRIVER<TAB>..."), or null for a line without one.
+pub fn shortSinkName(raw: []const u8) ?[]const u8 {
+    const line = std.mem.trim(u8, raw, " \t\r");
+    const tab1 = std.mem.indexOfScalar(u8, line, '\t') orelse return null;
+    const rest = line[tab1 + 1 ..];
+    const tab2 = std.mem.indexOfScalar(u8, rest, '\t') orelse return null;
+    if (tab2 == 0) return null;
+    return rest[0..tab2];
+}
+
 /// Thumb x for a 0-100 value on a track from x0 to x1.
 pub fn sliderValToX(x0: i64, x1: i64, val: u8) i64 {
     return x0 + @divTrunc((x1 - x0) * @as(i64, val), 100);
@@ -104,6 +115,15 @@ test "firstPercent: pactl lines, saturation, nothing to read" {
     try tt.expect(firstPercent("Volume:") == null);
     try tt.expect(firstPercent("%") == null);
     try tt.expect(firstPercent("") == null);
+}
+
+test "shortSinkName: pactl list sinks short" {
+    const t = std.testing;
+    try t.expectEqualStrings("alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0", shortSinkName("1694\talsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0\tPipeWire\ts32le 2ch 48000Hz\tSUSPENDED\r").?);
+    try t.expectEqualStrings("easyeffects_sink", shortSinkName("41\teasyeffects_sink\tPipeWire\tfloat32le 2ch 48000Hz\tIDLE").?);
+    try t.expect(shortSinkName("") == null);
+    try t.expect(shortSinkName("Connection failure: Timeout") == null);
+    try t.expect(shortSinkName("12\t\tPipeWire") == null);
 }
 
 test "muteLine" {

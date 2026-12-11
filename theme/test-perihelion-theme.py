@@ -146,6 +146,38 @@ try:
     run(home, img("dark-red.png"))
     check(pt.read(os.path.join(cfg, "perihelionbar", "matugen.json")) != before["perihelionbar/matugen.json"], "new wallpaper: new colors")
 
+    # 4b. The same wallpaper again without --force does nothing. Through a
+    # wrapper (output to a file or pipe) that leaves no trace in theme.log;
+    # from a terminal it says so on stderr, and still writes no log line.
+    log_path = os.path.join(home, ".local", "state", "perihelionbar", "theme.log")
+    log_before = pt.read(log_path) or ""
+    r = run(home, img("dark-red.png"))
+    check(r.returncode == 0 and r.stdout == "" and r.stderr == "" and (pt.read(log_path) or "") == log_before,
+          f"unchanged, not a terminal: silent, no theme.log line ({r.stderr.strip()!r})")
+    import pty
+    master, slave = pty.openpty()
+    env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=cfg, XDG_CACHE_HOME=os.path.join(home, ".cache"),
+               XDG_STATE_HOME=os.path.join(home, ".local", "state"),
+               PERIHELION_THEME_SANDBOX=os.path.join(home, "sandbox.log"),
+               PERIHELION_THEME_SHARE=os.path.join(home, "share"))
+    env.pop("MANGO_INSTANCE_SIGNATURE", None)
+    p = subprocess.run([sys.executable, "-I", SCRIPT, img("dark-red.png")], env=env,
+                       stdout=subprocess.PIPE, stderr=slave, check=False)
+    os.close(slave)
+    said = b""
+    try:
+        while True:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            said += chunk
+    except OSError:  # EIO once the terminal's other end is closed
+        pass
+    os.close(master)
+    check(p.returncode == 0 and b"unchanged since the last run; nothing to do (--force redoes it)" in said
+          and (pt.read(log_path) or "") == log_before,
+          f"unchanged, from a terminal: says so on stderr, no theme.log line ({said.decode(errors='replace').strip()!r})")
+
     # 5. Hand-edited files are left alone; "manual" turns it all off.
     with open(os.path.join(cfg, "fuzzel", "fuzzel.ini"), "w", encoding="utf-8") as f:
         f.write("[colors]\nbackground=000000ff\n")
