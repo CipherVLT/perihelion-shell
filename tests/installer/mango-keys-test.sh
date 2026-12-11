@@ -2,9 +2,9 @@
 # Every Mango key Perihelion Settings can write is one the installed Mango
 # reads: `perihelion-settings --mango-keys` prints each key with its default
 # as a Mango config, and `mango -p` must accept that config. A key Mango
-# drops upstream (dwindle_smart_resize in 0.19.1) fails here instead of in a
-# user's config. A deliberately unknown key must be refused, so a pass means
-# something. Skipped, with a message, when Mango is not installed.
+# drops upstream (dwindle_smart_resize in 0.19.1, drag_tile_small in 0.19.10)
+# fails here instead of in a user's config. A deliberately unknown key must be
+# refused, so a pass means something. Skipped, with a message, when Mango is not installed.
 #   tests/installer/mango-keys-test.sh [PATH_TO_perihelion-settings]
 # Default: perihelion-settings from PATH, else the build in perihelionbar/zig-out.
 set -eu
