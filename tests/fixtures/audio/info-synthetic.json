@@ -1,0 +1,5 @@
+{
+ "server_name": "PulseAudio (on PipeWire 1.6.12)",
+ "default_sink_name": "easyeffects_sink",
+ "default_source_name": "ur_rt2_mic"
+}

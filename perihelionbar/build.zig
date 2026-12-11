@@ -297,6 +297,22 @@ pub fn build(b: *Build) !void {
     const volume_tests = b.addTest(.{ .root_module = volume_mod, .use_llvm = true, .use_lld = true });
     const volume_test_step = b.step("test-volume", "Run src/volume.zig unit tests");
     volume_test_step.dependOn(&b.addRunArtifact(volume_tests).step);
+    // `zig build test-audio`: Settings > Sound's parsers (src/audio.zig)
+    // against pactl, pw-metadata, pw-top, pw-cli and bluetoothctl output
+    // captured from a real PipeWire session (tests/fixtures/audio).
+    const audio_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/audio.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (AUDIO_FIXTURES) |name| {
+        audio_test_mod.addAnonymousImport(b.fmt("fx/{s}", .{name}), .{
+            .root_source_file = b.path(b.fmt("../tests/fixtures/audio/{s}", .{name})),
+        });
+    }
+    const audio_tests = b.addTest(.{ .root_module = audio_test_mod, .use_llvm = true, .use_lld = true });
+    const audio_test_step = b.step("test-audio", "Run src/audio.zig unit tests");
+    audio_test_step.dependOn(&b.addRunArtifact(audio_tests).step);
     // `zig build test-updater`: Settings > Updates' rules (versions, release
     // JSON, URLs and the redirect host, SHA256SUMS, tar listing, manifest
     // against the allowlist, argv, buttons), on made-up data only.
@@ -470,3 +486,13 @@ fn buildInfoModule(b: *Build) *Build.Module {
     opts.addOption([]const u8, "commit", commit);
     return opts.createModule();
 }
+
+/// tests/fixtures/audio files src/audio.zig's tests embed (as "fx/<name>").
+const AUDIO_FIXTURES = [_][]const u8{
+    "info.json",                     "sinks.json",             "sources.json",
+    "sink-inputs.json",              "source-outputs.json",    "cards.json",
+    "settings.txt",                  "pw-top.txt",             "info-synthetic.json",
+    "sinks-synthetic.json",          "sources-synthetic.json", "sink-inputs-synthetic.json",
+    "source-outputs-synthetic.json", "cards-synthetic.json",   "pw-top-synthetic.txt",
+    "process-latency-synthetic.txt", "bt-info-synthetic.txt",
+};

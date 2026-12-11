@@ -1,0 +1,160 @@
+[
+ {
+  "index": 41,
+  "state": "RUNNING",
+  "name": "easyeffects_sink",
+  "description": "Easy Effects Sink",
+  "driver": "PipeWire",
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "easyeffects_sink.monitor",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "node.name": "easyeffects_sink",
+   "node.description": "Easy Effects Sink",
+   "media.class": "Audio/Sink",
+   "factory.name": "support.null-audio-sink",
+   "node.virtual": "true",
+   "object.id": "41",
+   "device.class": "filter"
+  },
+  "ports": [],
+  "active_port": null,
+  "formats": [
+   "pcm"
+  ]
+ },
+ {
+  "index": 57,
+  "state": "SUSPENDED",
+  "name": "alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0",
+  "description": "Steinberg UR-RT2 Pro",
+  "driver": "PipeWire",
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 52429,
+    "value_percent": "80%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 52429,
+    "value_percent": "80%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0.monitor",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "node.name": "alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0",
+   "media.class": "Audio/Sink",
+   "device.api": "alsa",
+   "object.id": "57",
+   "device.id": "52"
+  },
+  "ports": [],
+  "active_port": null,
+  "formats": [
+   "pcm"
+  ]
+ },
+ {
+  "index": 88,
+  "state": "SUSPENDED",
+  "name": "bluez_output.00_11_22_33_44_55.1",
+  "description": "Nothing Headphone (1)",
+  "driver": "PipeWire",
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": true,
+  "volume": {
+   "front-left": {
+    "value": 98304,
+    "value_percent": "150%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 98304,
+    "value_percent": "150%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "bluez_output.00_11_22_33_44_55.1.monitor",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "node.name": "bluez_output.00_11_22_33_44_55.1",
+   "media.class": "Audio/Sink",
+   "device.api": "bluez5",
+   "api.bluez5.address": "00:11:22:33:44:55",
+   "api.bluez5.codec": "aac",
+   "api.bluez5.profile": "a2dp-sink",
+   "object.id": "88",
+   "device.id": "86"
+  },
+  "ports": [],
+  "active_port": null,
+  "formats": [
+   "pcm"
+  ]
+ }
+]

@@ -1,0 +1,8 @@
+S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME 
+R   57   1024  48000  30.1us  95.0us  0.00  0.00    3    S32LE 2 48000 alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0
+S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME 
+R   57   1024  48000  25.0us 106.7us  0.00  0.05    4    S32LE 2 48000 alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0
+R   41      0      0  12.0us  40.0us  0.01  0.02    0    F32LE 2 48000  + easyeffects_sink
+R  201      0      0   8.0us  20.0us  0.00  0.01    1    F32LE 2 48000  + Brave
+I   99      0      0   0.0us   0.0us   ???   ???    0         F32P 1 0  + idle-stream
+R   88    512  44100   9.0us  11.0us  0.00  0.02    2      AAC 2 44100 bluez_output.00_11_22_33_44_55.1

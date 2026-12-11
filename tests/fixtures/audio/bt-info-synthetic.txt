@@ -1,0 +1,12 @@
+Device 00:11:22:33:44:55 (public)
+	Name: Nothing Headphone (1)
+	Alias: Nothing Headphone (1)
+	Class: 0x00240404 (2360324)
+	Icon: audio-headset
+	Paired: yes
+	Bonded: yes
+	Trusted: yes
+	Blocked: no
+	Connected: yes
+	LegacyPairing: no
+	Battery Percentage: 0x5a (90)

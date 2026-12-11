@@ -1,0 +1,114 @@
+[
+ {
+  "index": 201,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "5",
+  "sink": 41,
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-center": {
+    "value": 0,
+    "value_percent": "0%",
+    "db": "0.00 dB"
+   },
+   "lfe": {
+    "value": 0,
+    "value_percent": "0%",
+    "db": "0.00 dB"
+   },
+   "rear-left": {
+    "value": 32768,
+    "value_percent": "50%",
+    "db": "0.00 dB"
+   },
+   "rear-right": {
+    "value": 32768,
+    "value_percent": "50%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "properties": {
+   "application.name": "Brave",
+   "media.name": "Lo-fi radio",
+   "object.id": "1201",
+   "application.icon_name": "brave-browser"
+  }
+ },
+ {
+  "index": 202,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "5",
+  "sink": 41,
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "corked": true,
+  "mute": true,
+  "volume": {
+   "front-left": {
+    "value": 32768,
+    "value_percent": "50%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 32768,
+    "value_percent": "50%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "properties": {
+   "application.name": "",
+   "media.name": "notification",
+   "object.id": "1202",
+   "node.name": "mpv"
+  }
+ },
+ {
+  "index": 203,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "5",
+  "sink": 57,
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "properties": {
+   "application.name": "easyeffects",
+   "media.name": "Playback",
+   "object.id": "1203",
+   "application.id": "com.github.wwmm.easyeffects",
+   "node.virtual": "true",
+   "node.passive": "true"
+  }
+ }
+]
