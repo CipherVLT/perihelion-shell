@@ -1477,10 +1477,15 @@ fn onTopDone(_: bool, out: []const u8) void {
                 driver = d.description;
             };
         }
-        const t = if (live.quantum > 0)
+        // The format is the one the device really runs at, whatever a
+        // config asked for.
+        const fmt = live.formatName();
+        const t = if (live.quantum > 0 and fmt.len > 0)
+            std.fmt.bufPrint(&b, "{d:.1} ms ({d} samples at {d} Hz), driven by {s} in {s}", .{ live.latencyMs(), live.quantum, live.rate, driver, fmt }) catch ""
+        else if (live.quantum > 0)
             std.fmt.bufPrint(&b, "{d:.1} ms ({d} samples at {d} Hz), driven by {s}", .{ live.latencyMs(), live.quantum, live.rate, driver }) catch ""
         else
-            "Nothing is playing";
+            "Nothing is playing: every device is suspended";
         setRowSubtitle(r, t);
     }
     if (g_xrun_row) |r| {

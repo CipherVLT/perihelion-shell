@@ -24,11 +24,11 @@
 #   tests/headless/sound-page.sh BIN_DIR OUT_DIR
 set -eu
 bin=$(readlink -f "${1:?usage: sound-page.sh BIN_DIR OUT_DIR}")
-out=$(readlink -f "${2:?usage: sound-page.sh BIN_DIR OUT_DIR}")
+mkdir -p -- "${2:?usage: sound-page.sh BIN_DIR OUT_DIR}"
+out=$(readlink -f "$2")
 repo=$(readlink -f "$(dirname "$0")/../..")
 command -v mango > /dev/null || { echo "needs mango"; exit 1; }
 command -v grim > /dev/null || { echo "needs grim"; exit 1; }
-mkdir -p "${out}"
 
 t=$(mktemp -d)
 [ -n "${t:-}" ] && [ -d "$t" ] || exit 1
