@@ -2009,7 +2009,6 @@ const G_MISC = [_]Group{
     } },
     .{ .title = "Dragging and resizing", .opts = &.{
         oTg(.misc, "drag_tile_to_tile", false, "Drag a tile onto another to swap them", ""),
-        oTg(.misc, "drag_tile_small", true, "Shrink a tile while it is dragged", ""),
         oTg(.misc, "enable_border_resize", true, "Resize by dragging a window border", ""),
         oNum(.misc, "border_resize_size", 10, 0, 64, 1, "Border grab width (px)", "0 uses the border's own width."),
     } },
@@ -3478,6 +3477,41 @@ test "saving a config drops a retired key's line and nothing else" {
     try t.expectEqual(kept.len, back.lineCount());
     for (kept, 0..) |want, i| try t.expectEqualStrings(want, back.line(i));
     try t.expect(back.lineIndexOf("dwindle_smart_resize") == null);
+}
+
+test "saving a config drops drag_tile_small (mango 0.19.10) and keeps drag_tile_to_tile" {
+    const t = std.testing;
+    var pb: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, "/tmp/perihelion-retired-drag-test-{d}.conf", .{getpid()});
+    var doc: mango.Doc = .{};
+    defer doc.reset();
+    doc.load(path); // missing: empty, path remembered
+    const kept = [_][]const u8{
+        "# drag_tile_small=1 (a comment stays)",
+        "drag_tile_to_tile = 1",
+        "drag_tile_small_extra = 1",
+        "drag_corner=3",
+    };
+    doc.appendLine(kept[0]);
+    doc.appendLine("drag_tile_small = 1");
+    doc.appendLine(kept[1]);
+    doc.appendLine("  drag_tile_small=0");
+    doc.appendLine(kept[2]);
+    doc.appendLine(kept[3]);
+    try t.expect(doc.save());
+
+    var back: mango.Doc = .{};
+    defer back.reset();
+    back.load(path);
+    var zbuf: [129]u8 = undefined;
+    @memcpy(zbuf[0..path.len], path);
+    zbuf[path.len] = 0;
+    _ = std.c.unlink(zbuf[0..path.len :0].ptr);
+    try t.expectEqual(kept.len, back.lineCount());
+    for (kept, 0..) |want, i| try t.expectEqualStrings(want, back.line(i));
+    try t.expect(back.lineIndexOf("drag_tile_small") == null);
+    try t.expect(mango.isRetiredKey("drag_tile_small"));
+    try t.expect(!mango.isRetiredKey("drag_tile_to_tile"));
 }
 
 // ---------------------------------------------------------------------
