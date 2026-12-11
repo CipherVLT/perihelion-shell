@@ -269,7 +269,16 @@ Mango then shows a plain locked background. Nothing on the desktop takes input, 
 
 **Perihelion Bar Welcome** (`perihelionbar-welcome`): a first-login tour with update and Settings shortcuts, a few optional extras (audio effects, graphics apps, video players, text editors), the keybindings and the project links.
 
-**Perihelion Settings** (`perihelion-settings`): the bar's look and modules, the dock, desktop cards, colours, Updates, and pages for your window manager (keys, monitors, animations, rules, autostart, environment). On MangoWM it edits `~/.config/mango/cfg/` directly.
+**Perihelion Settings** (`perihelion-settings`): the bar's look and modules, the dock, desktop cards, colours, Sound, Updates, and pages for your window manager (keys, monitors, animations, rules, autostart, environment). On MangoWM it edits `~/.config/mango/cfg/` directly.
+
+**Settings → System → Sound** works with PipeWire (through its PulseAudio side, `pipewire-pulse`, and its own tools). It has four tabs:
+
+- **Devices:** the output and input to use, their volume and mute, a speaker test (front left, then front right; needs `sound-theme-freedesktop`), and each sound card's profile. Software devices such as Easy Effects or a loopback are listed too, marked *(virtual)*. **Allow volume above 100%** lets the sliders go up to 150% (`"sound": { "allow_over_amplification": true }` in `~/.config/perihelionbar/config.json`; off by default).
+- **Bluetooth Audio:** connected Bluetooth headphones and speakers, with their profile, codec and, when the device reports it, battery. Pairing and connecting belong to Bluetooth, not here.
+- **Apps:** each app that plays or records, with its own volume, mute and the device it uses.
+- **Engine:** PipeWire's sample rate (default, allowed, forced) and quantum (default, forced). These apply at once and last until PipeWire restarts; nothing is written to its configuration. Also: live latency, xruns and DSP load (from `pw-top`, once a second while the tab is open), a per-device latency offset in frames or nanoseconds (**Apply**, **Reset all**), and **Restart WirePlumber** / **Restart PipeWire**, each after a confirmation.
+
+The page costs nothing until you open it. While it is open, one `pactl subscribe` tells it about changes; the Engine tab adds its once-a-second reading only while that tab is shown. `perihelion-settings --page Sound/Engine` opens it on a tab (`Devices`, `Bluetooth`, `Apps`, `Engine`).
 
 ## Keybindings
 
