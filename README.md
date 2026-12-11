@@ -269,16 +269,24 @@ Mango then shows a plain locked background. Nothing on the desktop takes input, 
 
 **Perihelion Bar Welcome** (`perihelionbar-welcome`): a first-login tour with update and Settings shortcuts, a few optional extras (audio effects, graphics apps, video players, text editors), the keybindings and the project links.
 
-**Perihelion Settings** (`perihelion-settings`): the bar's look and modules, the dock, desktop cards, colours, Sound, Updates, and pages for your window manager (keys, monitors, animations, rules, autostart, environment). On MangoWM it edits `~/.config/mango/cfg/` directly.
+**Perihelion Settings** (`perihelion-settings`): the bar's look and modules, the dock, desktop cards, colours, Sound, Bluetooth, Updates, and pages for your window manager (keys, monitors, animations, rules, autostart, environment). On MangoWM it edits `~/.config/mango/cfg/` directly.
 
 **Settings → System → Sound** works with PipeWire (through its PulseAudio side, `pipewire-pulse`, and its own tools). It has four tabs:
 
 - **Devices:** the output and input to use, their volume and mute, a speaker test (front left, then front right; needs `sound-theme-freedesktop`), and each sound card's profile. Software devices such as Easy Effects or a loopback are listed too, marked *(virtual)*. **Allow volume above 100%** lets the sliders go up to 150% (`"sound": { "allow_over_amplification": true }` in `~/.config/perihelionbar/config.json`; off by default).
-- **Bluetooth Audio:** connected Bluetooth headphones and speakers, with their profile, codec and, when the device reports it, battery. Pairing and connecting belong to Bluetooth, not here.
+- **Bluetooth Audio:** connected Bluetooth headphones and speakers, with their profile, codec and, when the device reports it, battery. Pairing and connecting are on the Bluetooth page (**Manage in Bluetooth**).
 - **Apps:** each app that plays or records, with its own volume, mute and the device it uses.
 - **Engine:** PipeWire's sample rate (default, allowed, forced) and quantum (default, forced). These apply at once and last until PipeWire restarts; nothing is written to its configuration. Also: live latency, xruns and DSP load (from `pw-top`, once a second while the tab is open), a per-device latency offset in frames or nanoseconds (**Apply**, **Reset all**), and **Restart WirePlumber** / **Restart PipeWire**, each after a confirmation.
 
-The page costs nothing until you open it. While it is open, one `pactl subscribe` tells it about changes; the Engine tab adds its once-a-second reading only while that tab is shown. `perihelion-settings --page Sound/Engine` opens it on a tab (`Devices`, `Bluetooth`, `Apps`, `Engine`).
+The page costs nothing until you open it. While it is open, one `pactl subscribe` tells it about changes; the Engine tab adds its once-a-second reading only while that tab is shown. `perihelion-settings --page Sound/Engine` opens it on a tab (`Devices`, `Bluetooth`, `Apps`, `Engine`). The latency row names the format the device really runs at (`S24LE`, for example), whatever a configuration asked for.
+
+**Settings → System → Bluetooth** works with BlueZ, through `bluetoothctl`:
+
+- **Adapter:** Bluetooth on or off. When it is blocked in software (airplane mode, `rfkill block`) the page says so and offers **Unblock**; a hardware switch is named as such.
+- **My devices:** paired devices, connected first, with the battery when the device reports one, and **Connect** / **Disconnect**. Open a device for **Trusted** (it may connect by itself), **Open Sound** (headphones and speakers: Sound → Bluetooth Audio) and **Forget** (asked first).
+- **Nearby devices:** put a device in pairing mode and press **Scan** (30 s, and it stops when you leave the page), then **Pair**. Pairing brings its own agent (`bluetoothctl --agent NoInputNoOutput pair`), then marks the device trusted and connects it. If pairing or connecting fails, the page explains BlueZ's reason and offers **Forget and Re-pair**, which is what fixes a device that was reset or paired with another computer.
+
+Devices that need a PIN or passkey typed in (some keyboards) can't be paired here yet; pair those with `bluetoothctl` in a terminal. The page costs nothing until you open it; while it is open, one `bluetoothctl` (with no agent of its own) tells it about changes. `perihelion-settings --page Bluetooth` opens it.
 
 ## Keybindings
 
