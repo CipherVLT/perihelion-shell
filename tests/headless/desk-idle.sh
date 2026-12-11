@@ -29,7 +29,7 @@ mkdir -p "${t}/run" "${t}/home/.config/mango"
 chmod 700 "${t}/run"
 : > "${t}/home/.config/mango/config.conf"
 if [ -n "${OUTPUT_SIZE:-}" ]; then
-    printf 'monitorrule=HEADLESS-1,0.55,1,tile,0,1,0,0,%s,%s,60\n' "${OUTPUT_SIZE%x*}" "${OUTPUT_SIZE#*x}" > "${t}/home/.config/mango/config.conf"
+    printf 'monitor_rule=name:HEADLESS-1,width:%s,height:%s,refresh:60\n' "${OUTPUT_SIZE%x*}" "${OUTPUT_SIZE#*x}" > "${t}/home/.config/mango/config.conf"
 fi
 E=(env -i HOME="${t}/home" XDG_RUNTIME_DIR="${t}/run" PATH="${PATH}"
     WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1)

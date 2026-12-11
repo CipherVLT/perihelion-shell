@@ -253,7 +253,10 @@ When porting widgets or features from Event Horizon dotfiles:
 
 ## Key Conventions
 
-- Tests: `zig build` + `zig build test-*` steps must pass under Zig 0.17.1.
+- Building: there is no build.zig at the repo root. Build and test in each package folder:
+  `cd perihelionbar && zig build -Doptimize=ReleaseSafe` (perihelion-bar, perihelionbar-welcome, perihelion-settings)
+  and `cd perihelionbar-shell && zig build -Doptimize=ReleaseSafe` (perihelion-shell, perihelion-lockscreen).
+- Tests: `zig build` + `zig build test-*` steps (in both folders) must pass under Zig 0.17.1.
 - Config: Prefer extending existing `shell.json` / `config.json` over new files.
 - State: Use `~/.local/state/perihelionbar/` or XDG paths. Never write to the user’s real config during tests.
 - Glass / blur: Respect existing matugen + frosted glass paths.

@@ -1780,6 +1780,11 @@ def main(argv=None):
     stamp_path = os.path.join(CACHE, "perihelion-theme", "last")
     if not (args.force or args.dry_run) and read(stamp_path) == stamp \
             and os.path.isfile(os.path.join(PERIHELIONBAR, "matugen.json")):
+        # Said only to a terminal: the wrappers and login runs, whose
+        # output goes to theme.log, add no line for a run that did nothing.
+        if sys.stderr.isatty():
+            print("perihelion-theme: unchanged since the last run; nothing to do (--force redoes it)",
+                  file=sys.stderr)
         return 0
 
     if kind == "image":
