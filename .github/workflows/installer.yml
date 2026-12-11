@@ -21,6 +21,7 @@ jobs:
         run: |
           shellcheck --version | head -2
           shellcheck -x -s bash install.sh scripts/*.sh tests/installer/*.sh tests/session/*.sh tests/theme/*.sh tests/docs-check.sh
+          shellcheck -x tests/fixtures/audio/capture.sh tests/fixtures/audio/fake/* tests/headless/sound-page.sh
           for f in desktop/bin/*; do
             if head -1 "$f" | grep -qE '^#!.*\b(ba)?sh\b'; then shellcheck -S warning "$f"; fi
           done
