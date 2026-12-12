@@ -29,10 +29,15 @@ Scenarios (the bar unless noted):
   Prefix with shell- for: rain (the weather card animates), covered, off, locked,
   e.g. shell-rain-covered.
   lock     perihelion-lockscreen (BINARY), nothing typed
+  budget   the regression check CI runs: BINARY is the bar, --shell the shell.
+           Measures quiet, titles and shell against the limits in BUDGET; a
+           scenario over its limit is measured once more before it fails
 
 Prints wakeups/s per thread (voluntary context switches), surface commits/s,
 commands started, read calls/s, CPU and PSS. With --max-* it fails above them.
 Needs: mango, dbus-daemon, python3-gobject. No sudo; signals only its own children.
+SWAY=/path/to/sway runs on a headless sway instead: Mango's renderer needs a GPU,
+which CI machines don't have. Mango's IPC is the stand-in either way.
 """
 import argparse
 import collections
@@ -218,6 +223,10 @@ def fake_apps(kind):
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, change)
     GLib.MainLoop().run()
 
+# Wakeups/s. An announcement costs one wakeup to read, and the titles scenario
+# sends two a second, so titles can't go below quiet + 2.
+BUDGET = {"quiet": 2.0, "titles over quiet": 2.5, "shell": 3.0}
+
 
 class Bench:
     def __init__(self, binary, dock=False, shell=False, ssid=False, code=3):
@@ -255,6 +264,9 @@ class Bench:
                            "right": mods("power", "battery", "volume", "notifications", "control_center",
                                          "network", "tray", "layout", "clock")},
                "launchers": [], "dock": {"enabled": dock}}
+        font = os.environ.get("FONT")
+        if font:
+            cfg["appearance"]["font_path"] = font
         if ssid:
             next(m for m in cfg["modules"]["right"] if m["kind"] == "network")["mode"] = "ssid"
         with open(f"{t}/home/.config/perihelionbar/config.json", "w") as f:
@@ -264,6 +276,7 @@ class Bench:
                 f.write(forecast(code))
             with open(f"{t}/home/.config/perihelionbar/shell.json", "w") as f:
                 json.dump({"weather_latitude": 41.88, "weather_longitude": -87.63, "clock_seconds": False,
+                           **({"font_path": font} if font else {}),
                            "widgets": [{"id": k, "x": x, "y": y} for k, (x, y) in CARDS.items()]}, f)
             with open(f"{t}/home/.config/perihelionbar/widgets-disabled", "w") as f:
                 f.write("\n".join(CARDS_OFF) + "\n")
@@ -272,14 +285,15 @@ class Bench:
                     "DBUS_SESSION_BUS_ADDRESS": f"unix:path={t}/run/bus", "LANG": "C.UTF-8"}
         self.start(["dbus-daemon", "--session", "--nofork", f"--address=unix:path={t}/run/bus"], "dbus")
         self.wait(f"{t}/run/bus")
-        self.start(["mango", "-c", f"{t}/home/.config/mango/config.conf"], "mango",
-                   WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
-        self.wait(f"{t}/run/wayland-0")
+        sway = os.environ.get("SWAY")
+        self.start([sway, "-c", "/dev/null"] if sway else ["mango", "-c", f"{t}/home/.config/mango/config.conf"],
+                   "compositor", WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
+        self.display = os.path.basename(self.wait(f"{t}/run/wayland-[0-9]"))
         self.mango = FakeMango(f"{t}/run/fake-mango")
         extra = {"PERIHELIONBAR_DOCK": "1"} if dock else {}
         if os.environ.get("NO_IPC") is None:
             extra["MANGO_INSTANCE_SIGNATURE"] = f"{t}/run/fake-mango"
-        self.proc = self.start([binary], "subject", WAYLAND_DISPLAY="wayland-0", WAYLAND_DEBUG="client", **extra)
+        self.proc = self.start([binary], "subject", WAYLAND_DISPLAY=self.display, WAYLAND_DEBUG="client", **extra)
         self.pid = self.proc.pid
 
     def volume(self, v):
@@ -292,10 +306,12 @@ class Bench:
 
     def wait(self, path):
         for _ in range(100):
-            if os.path.exists(path):
-                return
+            found = glob.glob(path)
+            if found:
+                return found[0]
             time.sleep(0.1)
-        raise SystemExit(f"{path} did not appear:\n{self.log('mango')[-2000:]}")
+        log = self.log("compositor") if os.path.exists(f"{self.t}/compositor.log") else ""
+        raise SystemExit(f"{path} did not appear:\n{log[-2000:]}")
 
     def start(self, argv, name, **env):
         out = open(f"{self.t}/{name}.log", "w")
@@ -304,11 +320,11 @@ class Bench:
         return p
 
     def tool(self, *argv):
-        subprocess.run(argv, env={**self.env, "WAYLAND_DISPLAY": "wayland-0"}, check=True)
+        subprocess.run(argv, env={**self.env, "WAYLAND_DISPLAY": self.display}, check=True)
 
     def app(self, kind):
         p = self.start([sys.executable, os.path.abspath(__file__), "--fake-app", kind], "app",
-                       WAYLAND_DISPLAY="wayland-0", GSK_RENDERER="cairo", GDK_BACKEND="wayland")
+                       WAYLAND_DISPLAY=self.display, GSK_RENDERER="cairo", GDK_BACKEND="wayland")
         for _ in range(100):
             if "registered" in self.log("app"):
                 return p
@@ -466,6 +482,43 @@ def check_changes(b, dock):
             + reacts(b, "tag change during title churn", lambda: tag(3), 0.5, churn=True))
 
 
+def churn(b):
+    b.mango.title += 1
+    b.mango.announce()
+
+
+def budget(a):
+    """True if every rate is within BUDGET."""
+    def rate(binary, sc):
+        b = Bench(os.path.abspath(binary), shell=sc == "shell")
+        try:
+            time.sleep(2 + a.settle)
+            r = measure(b, a.seconds, 0.5, (lambda _: churn(b)) if sc == "titles" else None)
+            if not b.commits():
+                raise SystemExit(f"{sc}: nothing was ever drawn:\n" + b.log("subject")[-3000:])
+        finally:
+            b.close()
+        show(sc, r)
+        return r
+
+    def check(binary, sc, top):
+        for attempt in (1, 2):
+            r = rate(binary, sc)
+            over = [f"{r['wakeups']:.2f} wakeups/s, limit {top:.2f}"] if r["wakeups"] > top else []
+            if r["commands"]:
+                over.append(f"started {dict(r['started'])}, limit none")
+            print(f"{'FAIL' if over else 'ok'}  {sc}: " + ("; ".join(over) or f"at most {top:.2f} wakeups/s, no commands"),
+                  flush=True)
+            if not over:
+                return r
+        return None
+
+    quiet = check(a.binary, "quiet", BUDGET["quiet"])
+    titles = quiet and check(a.binary, "titles", quiet["wakeups"] + BUDGET["titles over quiet"])
+    shell = check(a.shell, "shell", BUDGET["shell"])
+    return bool(titles and shell)
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--fake-app":
         return fake_apps(sys.argv[2])
@@ -478,7 +531,13 @@ def main():
     ap.add_argument("--after", help="PNG after covered/off ended (tag 4 must be active)")
     for k in ("wakeups", "commits", "commands"):
         ap.add_argument(f"--max-{k}", type=float)
+    ap.add_argument("--shell", help="perihelion-shell, for budget")
     a = ap.parse_args()
+    if a.scenario == "budget":
+        if not a.shell:
+            ap.error("budget needs --shell")
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        sys.exit(not budget(a))
     dock = a.scenario.startswith("dock-")
     sc = a.scenario.removeprefix("dock-")
     shell = sc.split("-")[0] == "shell"
@@ -499,8 +558,7 @@ def main():
             b.app(sc)
         elif sc == "titles":
             def action(_):
-                b.mango.title += 1
-                b.mango.announce()
+                churn(b)
             every = 0.5
         elif sc == "audio":
             def action(n):
@@ -514,7 +572,7 @@ def main():
             b.tool("wlr-randr", "--output", "HEADLESS-1", "--off")
             show_again = lambda: b.tool("wlr-randr", "--output", "HEADLESS-1", "--on")
         elif sc == "locked":
-            b.start([os.path.abspath(os.environ["LOCK_BIN"])], "lock", WAYLAND_DISPLAY="wayland-0")
+            b.start([os.path.abspath(os.environ["LOCK_BIN"])], "lock", WAYLAND_DISPLAY=b.display)
         time.sleep(a.settle)
         r = measure(b, a.seconds, every, action)
         if a.screenshot and sc != "off":
