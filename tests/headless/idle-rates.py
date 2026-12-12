@@ -19,6 +19,7 @@ Scenarios (the bar unless noted):
   changes  checks, not rates: a new song, a tag change (bar) or a focus change
            (dock-changes) is drawn promptly, also in the middle of title churn
   Prefix with dock- for the dock, e.g. dock-titles.
+  ssid     the network module shows the Wi-Fi name (nmcli is needed then)
   shell    perihelion-shell with its default desktop cards (BINARY is the shell)
 
 Prints wakeups/s per thread (voluntary context switches), surface commits/s,
@@ -175,7 +176,7 @@ def fake_apps(kind):
 
 
 class Bench:
-    def __init__(self, binary, dock=False, shell=False):
+    def __init__(self, binary, dock=False, shell=False, ssid=False):
         self.t = tempfile.mkdtemp(prefix="idle-rates.")
         self.kids = []
         t = self.t
@@ -208,6 +209,8 @@ class Bench:
                            "right": mods("power", "battery", "volume", "notifications", "control_center",
                                          "network", "tray", "layout", "clock")},
                "launchers": [], "dock": {"enabled": dock}}
+        if ssid:
+            next(m for m in cfg["modules"]["right"] if m["kind"] == "network")["mode"] = "ssid"
         with open(f"{t}/home/.config/perihelionbar/config.json", "w") as f:
             json.dump(cfg, f)
         open(f"{t}/home/.config/mango/config.conf", "w").close()
@@ -409,7 +412,7 @@ def main():
     a = ap.parse_args()
     dock = a.scenario.startswith("dock-")
     sc = a.scenario.removeprefix("dock-")
-    b = Bench(os.path.abspath(a.binary), dock, sc == "shell")
+    b = Bench(os.path.abspath(a.binary), dock, sc == "shell", sc == "ssid")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     bad = []
     try:

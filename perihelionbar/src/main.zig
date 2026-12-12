@@ -6848,6 +6848,10 @@ fn realMain() !void {
     defer _ = posix.system.close(netspeed_timer_fd);
     const netssid_timer_fd = try createIntervalTimer(netssid_interval);
     defer _ = posix.system.close(netssid_timer_fd);
+    // Runs only while the module shows the name (synced before every poll,
+    // so a settings change starts or stops it).
+    var netssid_clock = shm_pool.AnimClock{ .fd = netssid_timer_fd, .interval_ms = netssid_interval * 1000 };
+    netssid_clock.stop();
     defer if (net_ssid.pending_fd >= 0) {
         _ = posix.system.close(net_ssid.pending_fd);
     };
@@ -6856,7 +6860,6 @@ fn realMain() !void {
     sampleSysStats(); // first sample has no delta yet (cpu_pct stays 0 until the next tick); temps discover their sensors on the first tick
     sampleDisk();
     sampleNetSpeed();
-    startNetSsidFetch(&net_ssid);
 
     initCustomScripts();
     var custom_script_timer_fds: [MAX_CUSTOM_SCRIPTS]posix.fd_t = @as([MAX_CUSTOM_SCRIPTS]posix.fd_t, @splat(-1));
@@ -6958,7 +6961,8 @@ fn realMain() !void {
         poll_fds[34].fd = g_cc_proc.fd;
         poll_fds[35].fd = g_bri_proc.fd;
 
-        anim_clock.sync(animTickWanted(bars[0..bar_count]));
+        _ = anim_clock.sync(animTickWanted(bars[0..bar_count]));
+        if (netssid_clock.sync(ssidShown())) startNetSsidFetch(&net_ssid);
         _ = try posix.poll(&poll_fds, -1);
 
         if (poll_fds[32].revents & (posix.POLL.PRI | posix.POLL.ERR) != 0) {
@@ -8026,6 +8030,19 @@ fn findRightEntry(kind: ModuleKind) ?ModuleEntry {
         if (e.kind == kind) return e;
     }
     return null;
+}
+
+/// Whether the bar draws `kind` on the right: its data is only sampled then.
+fn rightShown(kind: ModuleKind) bool {
+    const e = findRightEntry(kind) orelse return false;
+    return e.enabled and !retiredOnBar(kind);
+}
+
+/// The network module shows the speed unless its mode says "ssid"; only that
+/// mode needs nmcli.
+fn ssidShown() bool {
+    if (!rightShown(.network)) return false;
+    return std.mem.eql(u8, findRightEntry(.network).?.mode orelse "speed", "ssid");
 }
 
 /// Reads up to buf.len bytes of a small /proc or /sys pseudo-file directly

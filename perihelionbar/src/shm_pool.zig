@@ -541,8 +541,9 @@ pub const AnimClock = struct {
     armed: bool = false,
     settimes: u32 = 0, // for tests: how often the timer was really changed
 
-    pub fn sync(self: *AnimClock, want: bool) void {
-        if (want == self.armed) return;
+    /// True when this call started the timer.
+    pub fn sync(self: *AnimClock, want: bool) bool {
+        if (want == self.armed) return false;
         const ns: isize = @intCast(@mod(self.interval_ms, 1000) * std.time.ns_per_ms);
         const s: isize = @intCast(@divTrunc(self.interval_ms, 1000));
         const on = std.os.linux.timespec{ .sec = s, .nsec = ns };
@@ -554,6 +555,13 @@ pub const AnimClock = struct {
         _ = std.os.linux.timerfd_settime(self.fd, .{}, &spec, null);
         self.armed = want;
         self.settimes += 1;
+        return want;
+    }
+
+    /// Stops a timer that was created running.
+    pub fn stop(self: *AnimClock) void {
+        self.armed = true;
+        _ = self.sync(false);
     }
 };
 
@@ -911,17 +919,17 @@ test "anim clock ticks only while wanted" {
     const fd: posix.fd_t = @intCast(rc);
     defer _ = posix.system.close(fd);
     var clock = AnimClock{ .fd = fd, .interval_ms = 5 };
-    clock.sync(false); // already off: no syscall
+    try tt.expect(!clock.sync(false)); // already off: no syscall
     try tt.expectEqual(@as(u32, 0), clock.settimes);
-    clock.sync(true);
-    clock.sync(true);
+    try tt.expect(clock.sync(true));
+    try tt.expect(!clock.sync(true));
     try tt.expectEqual(@as(u32, 1), clock.settimes);
     var pfd = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
     try tt.expectEqual(@as(usize, 1), try posix.poll(&pfd, 200));
     var n: u64 = 0;
     _ = try posix.read(fd, std.mem.asBytes(&n));
     try tt.expect(n >= 1);
-    clock.sync(false);
+    try tt.expect(!clock.sync(false));
     try tt.expectEqual(@as(u32, 2), clock.settimes);
     _ = posix.read(fd, std.mem.asBytes(&n)) catch {}; // drain a tick that raced the stop
     pfd[0].revents = 0;
