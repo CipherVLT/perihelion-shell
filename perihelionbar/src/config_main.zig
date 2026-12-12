@@ -33,6 +33,7 @@ const hypr_pages = @import("hypr_pages.zig");
 const mango_pages = @import("mango_pages.zig");
 const network_page = @import("network_page.zig");
 const sound_page = @import("sound_page.zig");
+const bluetooth_page = @import("bluetooth_page.zig");
 const subproc = @import("subproc.zig");
 const volume = @import("volume.zig");
 const desk = @import("desk_theme.zig");
@@ -6741,11 +6742,12 @@ const BAR_COUNT = PAGE_NAMES.len;
 // "Hyprland"|"Mango" / "System") are inserted between the groups at build
 // time.
 const SEC_MAX = @max(hypr_pages.pages.names.len, mango_pages.pages.names.len);
-const SB_MAX = BAR_COUNT + SEC_MAX + 5;
+const SB_MAX = BAR_COUNT + SEC_MAX + 6;
 var g_sb_n: usize = 0; // rows in use
 var g_sec_n: usize = 0; // compositor pages
 var g_net_idx: usize = 0; // System deck: Network,
 var g_snd_idx: usize = 0; // Sound,
+var g_bt_idx: usize = 0; // Bluetooth,
 var g_boot_idx: usize = 0; // Boot,
 var g_ly_idx: usize = 0; // Login,
 var g_upd_idx: usize = 0; // Updates
@@ -6780,16 +6782,36 @@ fn setupSidebarNames() void {
     setSidebarEntry(at, "Network", "network-wireless-symbolic");
     g_snd_idx = at + 1;
     setSidebarEntry(at + 1, "Sound", "audio-volume-high-symbolic");
-    g_boot_idx = at + 2;
-    setSidebarEntry(at + 2, "Boot", "system-reboot-symbolic");
-    g_upd_idx = at + 3;
-    setSidebarEntry(at + 3, "Updates", "software-update-available-symbolic");
-    g_ly_idx = at + 4;
-    setSidebarEntry(at + 4, "Login", "system-switch-user-symbolic");
-    g_sb_n = at + 5;
+    g_bt_idx = at + 2;
+    setSidebarEntry(at + 2, "Bluetooth", "bluetooth-symbolic");
+    g_boot_idx = at + 3;
+    setSidebarEntry(at + 3, "Boot", "system-reboot-symbolic");
+    g_upd_idx = at + 4;
+    setSidebarEntry(at + 4, "Updates", "software-update-available-symbolic");
+    g_ly_idx = at + 5;
+    setSidebarEntry(at + 5, "Login", "system-switch-user-symbolic");
+    g_sb_n = at + 6;
 }
 
 var g_sidebar_rows: [SB_MAX]*gtk.GtkListBoxRow = undefined;
+var g_sidebar_list: ?*gtk.GtkListBox = null;
+
+/// Selects a sidebar page, as a click on it would (Sound and Bluetooth
+/// link to each other).
+fn openSidebarPage(idx: usize) void {
+    const list = g_sidebar_list orelse return;
+    if (idx >= g_sb_n) return;
+    gtk.gtk_list_box_select_row(list, g_sidebar_rows[idx]);
+}
+
+fn openSoundBluetooth() void {
+    sound_page.showTab("bluetooth");
+    openSidebarPage(g_snd_idx);
+}
+
+fn openBluetoothPage() void {
+    openSidebarPage(g_bt_idx);
+}
 var g_content_stack: ?*gtk.GtkStack = null;
 var g_window: ?*gtk.AdwApplicationWindow = null;
 
@@ -7179,7 +7201,12 @@ fn buildWindow(app: *anyopaque) *gtk.AdwApplicationWindow {
     sound_page.parent_window = @ptrCast(window);
     sound_page.over_amp = live_sound_over_amp;
     sound_page.on_over_amp = onSoundOverAmp;
+    sound_page.on_open_bluetooth = openBluetoothPage;
     page_widgets[g_snd_idx] = sound_page.build();
+    // Bluetooth, likewise: built and asking BlueZ only once shown.
+    bluetooth_page.parent_window = @ptrCast(window);
+    bluetooth_page.on_open_sound = openSoundBluetooth;
+    page_widgets[g_bt_idx] = bluetooth_page.build();
     updates_page.on_settings = onUpdatesSettings;
     updates_page.on_restart = restartEverything;
     page_widgets[g_upd_idx] = updates_page.build(live_updates_auto, live_updates_interval);
@@ -7251,6 +7278,7 @@ fn buildWindow(app: *anyopaque) *gtk.AdwApplicationWindow {
             sound_page.start_tab = g_start_page[name.len + 1 ..];
         }
     }
+    g_sidebar_list = sidebar_list;
     gtk.gtk_list_box_select_row(sidebar_list, g_sidebar_rows[start_row]);
 
     return window;

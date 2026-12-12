@@ -63,6 +63,7 @@ extern "c" fn adw_alert_dialog_set_response_appearance(self: *anyopaque, id: [*:
 extern "c" fn adw_alert_dialog_set_default_response(self: *anyopaque, id: [*:0]const u8) void;
 extern "c" fn adw_alert_dialog_set_close_response(self: *anyopaque, id: [*:0]const u8) void;
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
+extern "c" fn adw_preferences_group_set_header_suffix(self: *anyopaque, suffix: ?*anyopaque) void;
 
 const SUBPROCESS_STDOUT_PIPE: c_int = 1 << 2;
 const SUBPROCESS_STDERR_SILENCE: c_int = 1 << 5;
@@ -81,6 +82,13 @@ pub var over_amp: bool = false;
 pub var on_over_amp: ?*const fn (bool) void = null;
 /// The tab to open on (`perihelion-settings --page Sound/Engine`).
 pub var start_tab: []const u8 = "";
+/// Opens the Bluetooth page (set by config_main).
+pub var on_open_bluetooth: ?*const fn () void = null;
+
+/// Shows tab `name` now, or when the page is first built.
+pub fn showTab(name: [:0]const u8) void {
+    if (g_stack) |st| adw_view_stack_set_visible_child_name(st, name) else start_tab = name;
+}
 
 const TABS = [_][:0]const u8{ "devices", "bluetooth", "apps", "engine" };
 
@@ -1056,15 +1064,23 @@ fn onBatteryDone(_: bool, out: []const u8) void {
     nextBattery();
 }
 
+fn onManageBluetooth(_: *gtk.GtkButton, _: ?*anyopaque) callconv(.c) void {
+    if (on_open_bluetooth) |f| f();
+}
+
 fn buildBluetoothTab() *gtk.GtkBox {
     const box = tabBox();
     const group = gtk.adw_preferences_group_new();
     gtk.adw_preferences_group_set_title(group, "Bluetooth audio devices");
-    gtk.adw_preferences_group_set_description(group, "Headphones and speakers connected over Bluetooth, with their profile, codec and battery. Manage in Bluetooth: pairing, connecting and forgetting devices belong to the Bluetooth page.");
+    gtk.adw_preferences_group_set_description(group, "Headphones and speakers connected over Bluetooth, with their profile, codec and battery. Pairing, connecting and forgetting devices are on the Bluetooth page.");
+    const manage = gtk.gtk_button_new_with_label("Manage in Bluetooth");
+    gtk.gtk_widget_set_valign(@ptrCast(manage), gtk.ALIGN_CENTER);
+    _ = gtk.g_signal_connect_data(@ptrCast(manage), "clicked", @ptrCast(&onManageBluetooth), null, null, 0);
+    adw_preferences_group_set_header_suffix(@ptrCast(group), @ptrCast(manage));
     g_bt_list = hp.newListBox();
     gtk.gtk_list_box_set_selection_mode(g_bt_list.?, 0);
     gtk.adw_preferences_group_add(group, @ptrCast(g_bt_list.?));
-    g_bt_none_row = infoRow(group, "No Bluetooth audio device is connected", "Connect one from the Control Center\u{2019}s Bluetooth tile.");
+    g_bt_none_row = infoRow(group, "No Bluetooth audio device is connected", "Pair or connect one on the Bluetooth page, or from the Control Center\u{2019}s Bluetooth tile.");
     gtk.gtk_box_append(box, @ptrCast(group));
     return box;
 }

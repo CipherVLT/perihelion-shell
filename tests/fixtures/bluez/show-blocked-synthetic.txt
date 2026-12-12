@@ -1,0 +1,9 @@
+Controller 00:11:22:33:44:00 (public)
+	Manufacturer: 0x005d (93)
+	Name: host
+	Alias: host
+	Powered: no
+	PowerState: off-blocked
+	Discoverable: no
+	Pairable: no
+	Discovering: no

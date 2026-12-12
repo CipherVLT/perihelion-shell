@@ -1,0 +1,5 @@
+Device 00:11:22:33:44:01 Nothing Ear
+Device 00:11:22:33:44:02 Nothing Headphone (1)
+Device 00:11:22:33:44:0A 00-11-22-33-44-0A
+Device 00:11:22:33:44:0B Desk Keyboard
+Device 00:11:22:33:44:0C <script>&amp; "Speaker"

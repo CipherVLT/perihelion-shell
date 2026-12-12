@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in rfkill: logs and succeeds.
+{ printf '%s rfkill' "$(date +%s)"; for a in "$@"; do printf " '%s'" "$a"; done; echo; } >> "${FAKE_BT_LOG:-/dev/null}"

@@ -1,0 +1,131 @@
+#!/bin/sh
+# Stand-in bluetoothctl for the Bluetooth page's tests: a pretend adapter
+# and devices kept in $FAKE_BT_STATE (one file per device: "NAME|paired|
+# trusted|connected|flags"), every call logged to $FAKE_BT_LOG, and BlueZ's
+# events appended to $FAKE_BT_STATE/events, which the monitor prints.
+#   flags: stalekey  connect fails until the device is forgotten and paired
+#          refuse    pairing always fails (AuthenticationRejected)
+set -u
+st=${FAKE_BT_STATE:?}
+{ printf '%s bluetoothctl' "$(date +%s)"; for a in "$@"; do printf " '%s'" "$a"; done; echo; } >> "${FAKE_BT_LOG:-/dev/null}"
+event() { echo "[CHG] $*" >> "$st/events"; }
+dev() { [ -f "$st/dev/$1" ] && cut -d'|' -f"$2" "$st/dev/$1"; }
+put() {  # ADDR NAME PAIRED TRUSTED CONNECTED FLAGS
+    echo "$2|$3|$4|$5|$6" > "$st/dev/$1"
+}
+set_field() {  # ADDR FIELD(2..5) VALUE
+    f=$(cat "$st/dev/$1"); n=$(echo "$f" | cut -d'|' -f1)
+    p=$(echo "$f" | cut -d'|' -f2); t=$(echo "$f" | cut -d'|' -f3)
+    c=$(echo "$f" | cut -d'|' -f4); g=$(echo "$f" | cut -d'|' -f5)
+    case $2 in 2) p=$3 ;; 3) t=$3 ;; 4) c=$3 ;; 5) g=$3 ;; esac
+    put "$1" "$n" "$p" "$t" "$c" "$g"
+}
+
+# Options before the command.
+agent=''
+while [ $# -gt 0 ]; do
+    case $1 in
+        --agent) agent=$2; shift 2 ;;
+        --timeout) shift 2 ;;
+        *) break ;;
+    esac
+done
+
+if [ $# -eq 0 ]; then
+    # The monitor: interactive mode, events as BlueZ would print them.
+    [ "$agent" = off ] && echo "Failed to register agent: org.bluez.Error.InvalidArguments"
+    touch "$st/events"
+    exec tail -n 0 -F "$st/events" 2> /dev/null
+fi
+
+cmd=$1; shift
+addr=${1:-}
+case $cmd in
+show)
+    p=$(cat "$st/power")
+    printf 'Controller 00:11:22:33:44:00 (public)\n\tName: host\n\tAlias: host\n\tPowered: %s\n\tPowerState: %s\n\tPairable: no\n\tDiscovering: %s\n' \
+        "$p" "$( [ "$p" = yes ] && echo on || echo off)" "$( [ -f "$st/scanning" ] && echo yes || echo no)"
+    ;;
+devices)
+    for f in "$st"/dev/*; do
+        [ -f "$f" ] || continue
+        a=$(basename "$f")
+        case ${1:-} in
+            Paired) [ "$(dev "$a" 2)" = yes ] || continue ;;
+            Connected) [ "$(dev "$a" 4)" = yes ] || continue ;;
+        esac
+        echo "Device $a $(dev "$a" 1)"
+    done
+    ;;
+info)
+    [ -f "$st/dev/$addr" ] || { echo "Device $addr not available"; exit 1; }
+    printf 'Device %s (public)\n\tName: %s\n\tAlias: %s\n\tClass: 0x00240404 (2360324)\n\tIcon: audio-headset\n\tPaired: %s\n\tBonded: %s\n\tTrusted: %s\n\tBlocked: no\n\tConnected: %s\n' \
+        "$addr" "$(dev "$addr" 1)" "$(dev "$addr" 1)" "$(dev "$addr" 2)" "$(dev "$addr" 2)" "$(dev "$addr" 3)" "$(dev "$addr" 4)"
+    [ "$(dev "$addr" 4)" = yes ] && printf '\tBattery Percentage: 0x50 (80)\n'
+    ;;
+scan)
+    touch "$st/scanning"
+    echo "[CHG] Controller 00:11:22:33:44:00 Discovering: yes" >> "$st/events"
+    sleep 1
+    # Found: the nearby devices, and whatever was forgotten while scanning.
+    for f in "$st"/nearby/*; do
+        [ -f "$f" ] || continue
+        a=$(basename "$f")
+        [ -f "$st/dev/$a" ] || { put "$a" "$(cat "$f")" no no no ""; echo "[NEW] Device $a $(cat "$f")" >> "$st/events"; }
+    done
+    trap 'rm -f "$st/scanning"; echo "[CHG] Controller 00:11:22:33:44:00 Discovering: no" >> "$st/events"; exit 0' TERM
+    sleep 30 &
+    wait
+    rm -f "$st/scanning"
+    echo "[CHG] Controller 00:11:22:33:44:00 Discovering: no" >> "$st/events"
+    ;;
+pair)
+    echo "Attempting to pair with $addr"
+    [ -f "$st/dev/$addr" ] || { echo "Device $addr not available"; exit 1; }
+    [ "$agent" = NoInputNoOutput ] || { echo "Failed to pair: org.bluez.Error.AuthenticationFailed"; exit 1; }
+    case $(dev "$addr" 5) in *refuse*) echo "Failed to pair: org.bluez.Error.AuthenticationRejected"; exit 1 ;; esac
+    [ "$(dev "$addr" 2)" = yes ] && { echo "Failed to pair: org.bluez.Error.AlreadyExists"; exit 1; }
+    set_field "$addr" 2 yes
+    event "Device $addr Paired: yes"
+    echo "Pairing successful"
+    ;;
+trust | untrust)
+    [ -f "$st/dev/$addr" ] || { echo "Device $addr not available"; exit 1; }
+    v=$( [ "$cmd" = trust ] && echo yes || echo no)
+    set_field "$addr" 3 "$v"
+    event "Device $addr Trusted: $v"
+    echo "Changing $addr $cmd succeeded"
+    ;;
+connect)
+    echo "Attempting to connect to $addr"
+    [ -f "$st/dev/$addr" ] || { echo "Device $addr not available"; exit 1; }
+    case $(dev "$addr" 5) in *stalekey*) echo "Failed to connect: org.bluez.Error.Failed br-connection-key-missing"; exit 1 ;; esac
+    set_field "$addr" 4 yes
+    event "Device $addr Connected: yes"
+    echo "Connection successful"
+    ;;
+disconnect)
+    set_field "$addr" 4 no
+    event "Device $addr Connected: no"
+    echo "Successful disconnected"
+    ;;
+remove)
+    [ -f "$st/dev/$addr" ] || { echo "Device $addr not available"; exit 1; }
+    n=$(dev "$addr" 1)
+    rm -f "$st/dev/$addr"
+    # A forgotten device can be found again by a scan.
+    echo "$n" > "$st/nearby/$addr"
+    echo "[DEL] Device $addr $n" >> "$st/events"
+    echo "Device has been removed"
+    ;;
+power)
+    v=$( [ "$addr" = on ] && echo yes || echo no)
+    echo "$v" > "$st/power"
+    event "Controller 00:11:22:33:44:00 Powered: $v"
+    echo "Changing power $addr succeeded"
+    ;;
+*)
+    echo "Invalid command in menu main: $cmd"
+    exit 1
+    ;;
+esac
