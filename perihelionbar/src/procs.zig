@@ -82,6 +82,16 @@ fn readFile(path: [:0]const u8, buf: []u8) ?[]const u8 {
     return buf[0..len];
 }
 
+/// A /proc/PID/stat line comes whole in one read: no second one for the end.
+fn readLine(path: [:0]const u8, buf: []u8) ?[]const u8 {
+    const raw_fd = posix.system.open(path.ptr, .{ .ACCMODE = .RDONLY }, @as(posix.mode_t, 0));
+    if (raw_fd < 0) return null;
+    const fd: posix.fd_t = @intCast(raw_fd);
+    defer _ = posix.system.close(fd);
+    const n = posix.read(fd, buf) catch return null;
+    return buf[0..n];
+}
+
 pub const Sort = enum {
     cpu,
     memory,
@@ -195,24 +205,29 @@ pub fn fmtMem(out: []u8, bytes: u64) []const u8 {
     return std.fmt.bufPrint(out, "{d} MiB", .{bytes >> 20}) catch "";
 }
 
-const Sample = struct { pid: u32, ticks: u64 };
+const Sample = struct { pid: u32, ticks: u64, kernel: bool = false };
+
+/// Kernel threads (often most of /proc) are never shown. A known one is read
+/// again only every this many samples, in case its pid was reused.
+const KERNEL_RECHECK: u32 = 20;
 
 fn lessByPid(_: void, a: Sample, b: Sample) bool {
     return a.pid < b.pid;
 }
 
-fn findTicks(samples: []const Sample, pid: u32) ?u64 {
+fn findSample(samples: []const Sample, pid: u32) ?Sample {
     var lo: usize = 0;
     var hi: usize = samples.len;
     while (lo < hi) {
         const mid = lo + (hi - lo) / 2;
-        if (samples[mid].pid == pid) return samples[mid].ticks;
+        if (samples[mid].pid == pid) return samples[mid];
         if (samples[mid].pid < pid) lo = mid + 1 else hi = mid;
     }
     return null;
 }
 
 pub const Service = struct {
+    round: u32 = 0,
     sort: Sort = .cpu,
     count: usize = 6,
     interval_ms: i64 = DEFAULT_INTERVAL_MS,
@@ -353,6 +368,8 @@ pub const Service = struct {
         const dtotal = if (self.warm and total > self.prev_total) total - self.prev_total else 0;
 
         if (!self.ensureCapacity(4096, 0)) return;
+        self.round +%= 1;
+        const recheck = self.round % KERNEL_RECHECK == 0;
         self.top_len = 0;
         var groups: [MAX_GROUPS]Proc = undefined;
         var group_len: usize = 0;
@@ -365,23 +382,29 @@ pub const Service = struct {
             const name = std.mem.sliceTo(&e.d_name, 0);
             if (name.len == 0 or !std.ascii.isDigit(name[0])) continue;
             const pid = std.fmt.parseInt(u32, name, 10) catch continue;
-            var sp: [160]u8 = undefined;
-            const stat_path = std.fmt.bufPrintSentinel(&sp, "{s}/proc/{s}/stat", .{ root, name }, 0) catch continue;
-            var lb: [1024]u8 = undefined;
-            const line = readFile(stat_path, &lb) orelse continue; // exited meanwhile
-            const st = parseStat(line) orelse continue;
-            if (pid == 2 or st.ppid == 2) continue; // kernel threads
-
             if (n == self.cur.len) {
                 if (!self.ensureCapacity(self.cur.len * 2, n)) break;
             }
-            self.cur[n] = .{ .pid = pid, .ticks = st.ticks };
+            const before = findSample(self.prev[0..self.prev_len], pid);
+            if (before) |b| if (b.kernel and !recheck) {
+                self.cur[n] = b;
+                n += 1;
+                continue;
+            };
+            var sp: [160]u8 = undefined;
+            const stat_path = std.fmt.bufPrintSentinel(&sp, "{s}/proc/{s}/stat", .{ root, name }, 0) catch continue;
+            var lb: [1024]u8 = undefined;
+            const line = readLine(stat_path, &lb) orelse continue; // exited meanwhile
+            const st = parseStat(line) orelse continue;
+            const kernel = pid == 2 or st.ppid == 2;
+            self.cur[n] = .{ .pid = pid, .ticks = st.ticks, .kernel = kernel };
             n += 1;
+            if (kernel) continue;
 
             var p = Proc{ .pid = pid, .rss = st.rss_pages * self.page_size };
             if (dtotal > 0) {
-                if (findTicks(self.prev[0..self.prev_len], pid)) |before| {
-                    const d = st.ticks -| before;
+                if (before) |b| {
+                    const d = st.ticks -| b.ticks;
                     p.cpu_x10 = @intCast(@min(d * 1000 * self.ncpu / dtotal, 100_000));
                 }
             }
@@ -536,6 +559,21 @@ test "sampling a fake /proc: CPU deltas, memory order, kernel threads, grouping"
     try std.testing.expectEqualStrings("firefox", top[1].name.slice()); // from cmdline
     try std.testing.expectEqual(@as(u32, 100), top[1].cpu_x10);
     for (top) |*p| try std.testing.expect(p.pid != 50 and p.pid != 2); // no kernel threads
+
+    // A pid that stops being a kernel thread (reused) shows up after the
+    // next recheck, not before.
+    writeProc(root, 50, "reused", 1, 900, 900_000, "reused\x00");
+    s.toggleSort();
+    for (2..KERNEL_RECHECK) |i| {
+        if (i > 2) s.next_ms = 0;
+        _ = s.tick(WARMUP_MS + 1);
+        if (i < KERNEL_RECHECK - 1) try std.testing.expect(s.shown()[0].pid != 50);
+    }
+    s.next_ms = 0;
+    _ = s.tick(WARMUP_MS + 2);
+    try std.testing.expectEqual(@as(u32, 50), s.shown()[0].pid);
+    writeProc(root, 50, "reused", 1, 900, 1, "reused\x00");
+    s.toggleSort();
 
     // Memory order, then grouped by name.
     s.toggleSort();
