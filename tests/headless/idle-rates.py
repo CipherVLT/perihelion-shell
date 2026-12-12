@@ -24,7 +24,10 @@ Scenarios (the bar unless noted):
   off      the screen is switched off
   locked   the session is locked (needs LOCK_BIN=perihelion-lockscreen)
            covered and off then also check that the bar is right again at once
-  shell    perihelion-shell with its default desktop cards (BINARY is the shell)
+  shell    perihelion-shell (BINARY) with the clock, weather (overcast),
+           fastfetch, network and processes cards
+  Prefix with shell- for: rain (the weather card animates), covered, off, locked,
+  e.g. shell-rain-covered.
 
 Prints wakeups/s per thread (voluntary context switches), surface commits/s,
 commands started, read calls/s, CPU and PSS. With --max-* it fails above them.
@@ -44,6 +47,25 @@ import sys
 import tempfile
 import threading
 import time
+
+CARDS = {"clock": (900, 8), "weather": (900, 160), "fastfetch": (3, 0),
+         "network": (600, 400), "processes": (900, 400)}
+CARDS_OFF = ("media", "system", "calendar", "note1", "icons", "user")
+
+
+def forecast(code):
+    """An Open-Meteo answer with weather code `code` (3 overcast, 63 rain)."""
+    day = [time.strftime("%Y-%m-%d", time.localtime(time.time() + 86400 * i)) for i in range(3)]
+    return json.dumps({
+        "latitude": 41.88, "longitude": -87.63, "timezone": "America/Chicago",
+        "current": {"time": f"{day[0]}T12:00", "interval": 900, "temperature_2m": 4.6, "relative_humidity_2m": 71,
+                    "apparent_temperature": 0.4, "is_day": 1, "precipitation": 0.0, "weather_code": code,
+                    "surface_pressure": 1002.3, "wind_speed_10m": 18.7},
+        "daily": {"time": day, "sunrise": [f"{d}T06:42" for d in day], "sunset": [f"{d}T16:28" for d in day],
+                  "temperature_2m_max": [6.1, 9.4, 3.0], "temperature_2m_min": [1.2, 3.3, -2.0],
+                  "weather_code": [code, 61, 71], "precipitation_probability_max": [10, 80, 5],
+                  "uv_index_max": [1.35, 0.9, 1.1]}})
+
 
 TOOLS = ("pactl", "nmcli", "playerctl", "makoctl", "curl", "wpctl", "nvidia-smi", "checkupdates")
 ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
@@ -197,7 +219,7 @@ def fake_apps(kind):
 
 
 class Bench:
-    def __init__(self, binary, dock=False, shell=False, ssid=False):
+    def __init__(self, binary, dock=False, shell=False, ssid=False, code=3):
         self.t = tempfile.mkdtemp(prefix="idle-rates.")
         self.kids = []
         t = self.t
@@ -218,6 +240,8 @@ class Bench:
                          'get-sink-mute) echo "Mute: no" ;; get-default-sink) echo sink0 ;; esac\n')
             elif tool == "playerctl":
                 body += f'exec {shutil.which("playerctl") or "false"} "$@"\n'
+            elif tool == "curl" and shell:
+                body += f'case "$*" in *api.open-meteo*) exec cat "{t}/forecast" ;; esac\nexit 1\n'
             elif tool in ("curl", "makoctl", "nvidia-smi"):
                 body += "exit 1\n"
             with open(f"{t}/bin/{tool}", "w") as f:
@@ -234,6 +258,14 @@ class Bench:
             next(m for m in cfg["modules"]["right"] if m["kind"] == "network")["mode"] = "ssid"
         with open(f"{t}/home/.config/perihelionbar/config.json", "w") as f:
             json.dump(cfg, f)
+        if shell:
+            with open(f"{t}/forecast", "w") as f:
+                f.write(forecast(code))
+            with open(f"{t}/home/.config/perihelionbar/shell.json", "w") as f:
+                json.dump({"weather_latitude": 41.88, "weather_longitude": -87.63, "clock_seconds": False,
+                           "widgets": [{"id": k, "x": x, "y": y} for k, (x, y) in CARDS.items()]}, f)
+            with open(f"{t}/home/.config/perihelionbar/widgets-disabled", "w") as f:
+                f.write("\n".join(CARDS_OFF) + "\n")
         open(f"{t}/home/.config/mango/config.conf", "w").close()
         self.env = {"HOME": f"{t}/home", "XDG_RUNTIME_DIR": f"{t}/run", "PATH": f"{t}/bin:{os.environ['PATH']}",
                     "DBUS_SESSION_BUS_ADDRESS": f"unix:path={t}/run/bus", "LANG": "C.UTF-8"}
@@ -448,7 +480,11 @@ def main():
     a = ap.parse_args()
     dock = a.scenario.startswith("dock-")
     sc = a.scenario.removeprefix("dock-")
-    b = Bench(os.path.abspath(a.binary), dock, sc == "shell", sc == "ssid")
+    shell = sc.split("-")[0] == "shell"
+    rain = shell and "rain" in sc
+    if shell:
+        sc = sc.split("-")[-1]
+    b = Bench(os.path.abspath(a.binary), dock, shell, sc == "ssid", 63 if rain else 3)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     bad = []
     try:

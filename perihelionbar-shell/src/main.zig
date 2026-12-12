@@ -55,6 +55,8 @@ const libc_clock = struct {
 /// Monotonic milliseconds since some arbitrary epoch — only deltas are
 /// meaningful. 0.16 removed std.time.milliTimestamp/Instant, and the bar
 /// binds its own libc time helpers, so this follows suit.
+const TICK_JOIN_MS: i64 = 250;
+
 fn nowMs() i64 {
     var tp: posix.timespec = undefined;
     if (libc_clock.clock_gettime(1, &tp) != 0) return 0; // 1 = CLOCK_MONOTONIC
@@ -2961,8 +2963,15 @@ pub fn main(init: std.process.Init.Minimal) !void {
             if (gl.surface == null and host.pointer_over_gl) host.pointer_over_gl = false;
         }
 
+        // A card that ticks slowly takes the others that are nearly due
+        // along, so they end up sharing one wakeup instead of one each.
+        var early: i64 = 0;
         for (0..host.widget_count) |i| {
-            if (now2 >= host.next_tick_ms[i]) {
+            if (now2 >= host.next_tick_ms[i] and host.widgets[i].intervalMs() >= 500) early = TICK_JOIN_MS;
+        }
+        for (0..host.widget_count) |i| {
+            const join = if (host.widgets[i].intervalMs() >= 1000) early else 0;
+            if (now2 + join >= host.next_tick_ms[i]) {
                 if (host.widgets[i].tick()) markDirty(&host, i);
                 host.next_tick_ms[i] = now2 + host.widgets[i].intervalMs();
             }

@@ -1583,6 +1583,7 @@ pub const WeatherWidget = struct {
     svc: wsvc.Service = .{},
     fetch: Fetcher = .{},
     anim_frame: u32 = 0,
+    shown_hash: u64 = 0,
     /// Set by a click (°C/°F toggle); the host persists the new unit to
     /// shell.json and clears it.
     units_changed: bool = false,
@@ -1610,6 +1611,16 @@ pub const WeatherWidget = struct {
     pub fn animating(self: *const WeatherWidget) bool {
         const k = self.fxKind();
         return k != .none and k != .clear;
+    }
+
+    /// Whether anything the card shows may differ from the last call.
+    fn changed(self: *WeatherWidget) bool {
+        var h = std.hash.Wyhash.init(@intFromEnum(self.svc.status()));
+        h.update(@tagName(self.svc.units));
+        h.update(std.mem.asBytes(&self.svc.data));
+        const v = h.final();
+        defer self.shown_hash = v;
+        return v != self.shown_hash;
     }
 
     /// Starts the next request weather.zig asks for, if any is due.
@@ -6633,12 +6644,13 @@ pub const Widget = union(WidgetId) {
             // Repaints only when a shown value changed.
             .system => |*s| s.refresh(),
             .weather => |*w| blk: {
-                // Advance the condition animation, then let weather.zig's
-                // schedule decide whether a fetch is due (it rate-limits
-                // itself: 15 min refresh, 30 s floor, retry backoff), so
-                // this never forks curl per tick.
-                w.anim_frame +%= 1;
+                // weather.zig's schedule decides whether a fetch is due (it
+                // rate-limits itself: 15 min refresh, 30 s floor, retry
+                // backoff), so this never forks curl per tick.
                 w.pump(monoMs());
+                const changed = w.changed();
+                if (!w.animating()) break :blk changed;
+                w.anim_frame +%= 1;
                 break :blk true;
             },
             .media => |*m| blk: {
