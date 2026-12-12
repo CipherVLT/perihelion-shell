@@ -79,6 +79,15 @@ const libc = struct {
     /// std.posix.poll would retry and only notice at the next timeout.
     extern "c" fn poll(fds: [*]posix.pollfd, n: c_ulong, timeout: c_int) c_int;
 
+    extern "c" fn timerfd_create(clockid: c_int, flags: c_int) c_int;
+    extern "c" fn timerfd_settime(fd: c_int, flags: c_int, new: *const linux.itimerspec, old: ?*linux.itimerspec) c_int;
+
+    const CLOCK_REALTIME = 0;
+    const TFD_CLOEXEC = 0o2000000;
+    const TFD_NONBLOCK = 0o4000;
+    const TFD_ABSTIME = 1;
+    const TFD_CANCEL_ON_SET = 2;
+
     const O_RDONLY = 0;
     const O_RDWR = 2;
     const O_CLOEXEC = 0o2000000;
@@ -483,13 +492,16 @@ const State = struct {
         for (self.outputs.items) |out| if (out.surf) |ls| self.paintSurface(ls);
     }
 
+    fn caretBlinks(self: *State) bool {
+        return self.session.dots(&self.password) > 0 and !self.session.auth_pending;
+    }
+
     /// The 1 s tick: repaint only when the minute or the caret changed.
     fn tick(self: *State) void {
         const tm = localNow();
         const minute = tm.hour * 60 + tm.min;
         const caret = @mod(tm.sec, 2) == 0;
-        const caret_matters = self.session.dots(&self.password) > 0 and !self.session.auth_pending;
-        if (minute != self.shown_minute or (caret_matters and caret != self.shown_caret)) self.paintAll();
+        if (minute != self.shown_minute or (self.caretBlinks() and caret != self.shown_caret)) self.paintAll();
     }
 
     /// The lock is confirmed: start the idle timer that blanks the screens.
@@ -951,9 +963,26 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     return code;
 }
 
+/// Sets `fd` for just after the start of the next minute by the wall clock:
+/// time() may lag a few ms, and on the dot would still say the old minute.
+fn armMinute(fd: c_int) bool {
+    const now = libc.time(null);
+    const spec = linux.itimerspec{
+        .it_interval = .{ .sec = 0, .nsec = 0 },
+        .it_value = .{ .sec = @intCast(now - @mod(now, 60) + 60), .nsec = 50_000_000 },
+    };
+    return libc.timerfd_settime(fd, libc.TFD_ABSTIME | libc.TFD_CANCEL_ON_SET, &spec, null) == 0;
+}
+
 fn run(st: *State) u8 {
     const display = st.display;
     var last_tick = nowMs();
+    // Nothing typed: only the clock changes, once a minute.
+    const minute_fd = libc.timerfd_create(libc.CLOCK_REALTIME, libc.TFD_CLOEXEC | libc.TFD_NONBLOCK);
+    defer if (minute_fd >= 0) {
+        _ = libc.close(minute_fd);
+    };
+    var by_minute = minute_fd >= 0 and armMinute(minute_fd);
     while (!st.unlocked) {
         if (g_stop.load(.acquire)) return 1;
         if (st.finished_event) {
@@ -973,7 +1002,8 @@ fn run(st: *State) u8 {
             if (st.readiness.presented < st.readiness.surfaces) logging.warn("lock: -f released after the 2 s cap", .{});
             st.reportReady('L');
         }
-        if (now - last_tick >= 1000) {
+        const each_second = !by_minute or st.caretBlinks();
+        if (each_second and now - last_tick >= 1000) {
             last_tick = now;
             st.tick();
         }
@@ -981,17 +1011,18 @@ fn run(st: *State) u8 {
         if (display.dispatchPending() != .SUCCESS) return 1;
         _ = display.flush();
 
-        var timeout: i32 = @intCast(@max(0, 1000 - (nowMs() - last_tick)));
+        var timeout: i32 = if (each_second) @intCast(@max(0, 1000 - (nowMs() - last_tick))) else 60_000;
         if (st.ready_fd >= 0) {
             const w = st.readiness.waitMs(nowMs());
             if (w >= 0) timeout = @min(timeout, w);
         }
-        var fds = [2]posix.pollfd{
+        const working = st.worker.running();
+        var fds = [3]posix.pollfd{
             .{ .fd = display.getFd(), .events = posix.POLL.IN, .revents = 0 },
-            .{ .fd = st.worker.fd(), .events = posix.POLL.IN, .revents = 0 },
+            .{ .fd = if (working) st.worker.fd() else -1, .events = posix.POLL.IN, .revents = 0 },
+            .{ .fd = if (by_minute) minute_fd else -1, .events = posix.POLL.IN, .revents = 0 },
         };
-        const nfds: usize = if (st.worker.running()) 2 else 1;
-        const ready = libc.poll(&fds, nfds, timeout);
+        const ready = libc.poll(&fds, fds.len, timeout);
         if (ready <= 0) continue; // timeout, or a signal (checked at the top)
         if (fds[0].revents & (posix.POLL.ERR | posix.POLL.HUP) != 0) {
             logging.err("lock: lost the Wayland connection", .{});
@@ -1003,7 +1034,15 @@ fn run(st: *State) u8 {
                 return 1;
             }
         }
-        if (nfds == 2 and fds[1].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) st.authDone();
+        if (fds[2].revents != 0) {
+            // Also when the clock was set or the machine woke up (the read
+            // then fails with ECANCELED): either way, look and set it again.
+            var count: u64 = 0;
+            _ = libc.read(minute_fd, @ptrCast(&count), @sizeOf(u64));
+            by_minute = armMinute(minute_fd);
+            st.tick();
+        }
+        if (working and fds[1].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) st.authDone();
     }
     st.reportReady('L');
     return 0;

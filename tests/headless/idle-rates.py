@@ -28,6 +28,7 @@ Scenarios (the bar unless noted):
            fastfetch, network and processes cards
   Prefix with shell- for: rain (the weather card animates), covered, off, locked,
   e.g. shell-rain-covered.
+  lock     perihelion-lockscreen (BINARY), nothing typed
 
 Prints wakeups/s per thread (voluntary context switches), surface commits/s,
 commands started, read calls/s, CPU and PSS. With --max-* it fails above them.
