@@ -198,6 +198,11 @@ pub const Connection = struct {
     /// Subscribes to the signals `rule` describes. Not waited for; the
     /// bus's empty answer is one more message to ignore.
     pub fn addMatch(self: *Connection, rule: []const u8) !void {
+        return self.matchCall("AddMatch", rule);
+    }
+
+    /// `member`: "AddMatch" or "RemoveMatch".
+    pub fn matchCall(self: *Connection, member: []const u8, rule: []const u8) !void {
         const gpa = std.heap.c_allocator;
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(gpa);
@@ -206,7 +211,7 @@ pub const Connection = struct {
             .destination = "org.freedesktop.DBus",
             .path = "/org/freedesktop/DBus",
             .interface = "org.freedesktop.DBus",
-            .member = "AddMatch",
+            .member = member,
         }, .{ .bytes = body.items, .signature = "s" });
     }
 

@@ -3310,7 +3310,13 @@ fn dockConfig(cfg: Config) Config {
 
 const MAX_TRAY_ITEMS = 6;
 const TRAY_ICON_SIZE = 14; // roughly matches the font's glyph height
-const TRAY_REFRESH_SECONDS: i64 = 2; // one item's icon refreshed per tick
+/// Tray apps announce a changed icon (NewIcon), so an icon is fetched when an
+/// app registers and when it says so. TRAY_RECHECK_MS is the safety net for
+/// apps that forget to; TRAY_MIN_MS holds back one that animates its icon.
+const TRAY_RECHECK_MS: i64 = 60_000;
+const TRAY_RETRY_MS: i64 = 2_000;
+const TRAY_MIN_MS: i64 = 1_000;
+const TRAY_TIMEOUT_MS: i64 = 10_000;
 
 const TrayItem = struct {
     bus_name_buf: [64]u8 = undefined,
@@ -3320,6 +3326,21 @@ const TrayItem = struct {
     pixels: [TRAY_ICON_SIZE * TRAY_ICON_SIZE]u32 = @as([TRAY_ICON_SIZE * TRAY_ICON_SIZE]u32, @splat(0)),
     has_icon: bool = false,
     fail_count: u32 = 0,
+    /// The icon name `pixels` was decoded from; empty when it came as raw
+    /// pixels. Decoding costs a sandboxed helper process and its threads
+    /// (gdk-pixbuf uses glycin), so the same name is never decoded twice.
+    icon_name_buf: [256]u8 = undefined,
+    icon_name_len: usize = 0,
+    /// The property request under way (its serial, 0 = none), and for which
+    /// property.
+    request: u32 = 0,
+    asked_name: bool = false,
+    asked_ms: i64 = 0,
+    due_ms: i64 = 0,
+
+    fn iconName(self: *const TrayItem) []const u8 {
+        return self.icon_name_buf[0..self.icon_name_len];
+    }
 
     fn busName(self: *const TrayItem) []const u8 {
         return self.bus_name_buf[0..self.bus_name_len];
@@ -3335,6 +3356,9 @@ const TrayItem = struct {
         @memcpy(self.path_buf[0..self.path_len], path[0..self.path_len]);
         self.has_icon = false;
         self.fail_count = 0;
+        self.icon_name_len = 0;
+        self.request = 0;
+        self.due_ms = 0;
     }
 };
 
@@ -3361,27 +3385,18 @@ fn downscaleArgb(src: []const u8, src_w: u32, src_h: u32, dst: []u32, dst_size: 
     }
 }
 
-/// Fetches org.kde.StatusNotifierItem's IconName property (a themed icon
-/// name, e.g. "steam_tray_mono") for one item, resolves it to a real file
-/// via icontheme.resolveIconPath, decodes it, and centers it into
-/// `item.pixels` — the fallback for apps (Steam, Spotify, ...) that don't
-/// embed raw pixel data via IconPixmap.
-fn fetchIconByName(gpa: std.mem.Allocator, c: *dbus.Connection, item: *TrayItem) !void {
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(std.heap.page_allocator);
-    try dbus.appendStringLike(&body, std.heap.page_allocator, "org.kde.StatusNotifierItem");
-    try dbus.appendStringLike(&body, std.heap.page_allocator, "IconName");
-    const reply = try c.call(.{
-        .destination = item.busName(),
-        .path = item.itemPath(),
-        .interface = "org.freedesktop.DBus.Properties",
-        .member = "Get",
-    }, .{ .bytes = body.items, .signature = "ss" });
-    defer reply.deinit();
+/// Applies a StatusNotifierItem's IconName property (a themed icon name,
+/// e.g. "steam_tray_mono"): resolves it to a real file via
+/// icontheme.resolveIconPath, decodes it, and centers it into `item.pixels`
+/// — the fallback for apps (Steam, Spotify, ...) that don't embed raw pixel
+/// data via IconPixmap. The name already shown costs nothing.
+fn applyIconName(gpa: std.mem.Allocator, reply: *const dbus.Message, item: *TrayItem) !void {
     var r = reply.bodyReader();
-    _ = try r.readSignature();
+    const sig = try r.readSignature();
+    if (!std.mem.eql(u8, sig, "s")) return error.UnexpectedType;
     const name = try r.readStringLike();
     if (name.len == 0) return error.NoIconName;
+    if (item.has_icon and std.mem.eql(u8, item.iconName(), name)) return;
 
     var path_buf: [512]u8 = undefined;
     const path_slice = icontheme.resolveIconPath(name, &path_buf) orelse return error.IconNotFound;
@@ -3394,24 +3409,13 @@ fn fetchIconByName(gpa: std.mem.Allocator, c: *dbus.Connection, item: *TrayItem)
     defer gpa.free(decoded.pixels);
     icontheme.copyIntoIconBuffer(decoded, &item.pixels, TRAY_ICON_SIZE);
     item.has_icon = true;
+    item.icon_name_len = if (name.len <= item.icon_name_buf.len) name.len else 0;
+    @memcpy(item.icon_name_buf[0..item.icon_name_len], name[0..item.icon_name_len]);
 }
 
-/// Fetches org.kde.StatusNotifierItem's IconPixmap property for one item
-/// and downscales whichever entry is the best fit into `item.pixels`.
-fn fetchIconPixmap(c: *dbus.Connection, item: *TrayItem) !void {
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(std.heap.page_allocator);
-    try dbus.appendStringLike(&body, std.heap.page_allocator, "org.kde.StatusNotifierItem");
-    try dbus.appendStringLike(&body, std.heap.page_allocator, "IconPixmap");
-
-    const reply = try c.call(.{
-        .destination = item.busName(),
-        .path = item.itemPath(),
-        .interface = "org.freedesktop.DBus.Properties",
-        .member = "Get",
-    }, .{ .bytes = body.items, .signature = "ss" });
-    defer reply.deinit();
-
+/// Applies a StatusNotifierItem's IconPixmap property, downscaling
+/// whichever entry is the best fit into `item.pixels`.
+fn applyIconPixmap(reply: *const dbus.Message, item: *TrayItem) !void {
     var r = reply.bodyReader();
     const sig = try r.readSignature(); // the variant's inner signature
     if (sig.len == 0 or sig[0] != 'a') return error.UnexpectedType;
@@ -3447,6 +3451,7 @@ fn fetchIconPixmap(c: *dbus.Connection, item: *TrayItem) !void {
     if (best_w == 0 or best_h == 0) return error.NoIcon;
     downscaleArgb(best_pixels, @intCast(best_w), @intCast(best_h), &item.pixels, TRAY_ICON_SIZE);
     item.has_icon = true;
+    item.icon_name_len = 0;
 }
 
 /// Hosts org.kde.StatusNotifierWatcher (the registration point tray icons
@@ -3458,7 +3463,6 @@ const Tray = struct {
     conn: ?dbus.Connection = null,
     items: [MAX_TRAY_ITEMS]TrayItem = @as([MAX_TRAY_ITEMS]TrayItem, @splat(.{})),
     item_count: usize = 0,
-    refresh_index: usize = 0,
 
     fn init(gpa: std.mem.Allocator) Tray {
         var self = Tray{ .gpa = gpa };
@@ -3471,6 +3475,7 @@ const Tray = struct {
             conn.close();
             return self;
         };
+        conn.addMatch("type='signal',interface='org.kde.StatusNotifierItem',member='NewIcon'") catch {};
         self.conn = conn;
         return self;
     }
@@ -3498,9 +3503,19 @@ const Tray = struct {
         if (self.item_count >= self.items.len) return; // scaffold-sized; fine for now
         self.items[self.item_count].set(bus_name, path);
         self.item_count += 1;
+        self.watchOwner(bus_name, "AddMatch");
+    }
+
+    /// Asks the bus to say when the app behind `bus_name` is gone.
+    fn watchOwner(self: *Tray, bus_name: []const u8, comptime how: []const u8) void {
+        const c: *dbus.Connection = if (self.conn) |*conn| conn else return;
+        var buf: [256]u8 = undefined;
+        const rule = std.fmt.bufPrint(&buf, "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{s}'", .{bus_name}) catch return;
+        c.matchCall(how, rule) catch {};
     }
 
     fn removeItem(self: *Tray, index: usize) void {
+        self.watchOwner(self.items[index].busName(), "RemoveMatch");
         var i = index;
         while (i + 1 < self.item_count) : (i += 1) self.items[i] = self.items[i + 1];
         self.item_count -= 1;
@@ -3518,7 +3533,12 @@ const Tray = struct {
             return;
         };
         defer msg.deinit();
-        if (msg.msg_type != .method_call) return;
+        const now_ms = monoNowMs();
+        switch (msg.msg_type) {
+            .method_call => {},
+            .method_return, .error_reply => return self.onReply(&msg, now_ms),
+            .signal => return self.onSignal(&msg, now_ms),
+        }
         const member = msg.member orelse return;
         if (!std.mem.eql(u8, member, "RegisterStatusNotifierItem")) {
             if (std.mem.eql(u8, member, "Introspect")) {
@@ -3676,33 +3696,111 @@ const Tray = struct {
         c.send(.method_return, .{ .reply_serial = msg.serial, .destination = sender, .signature = "a{sv}" }, .{ .bytes = body.items, .signature = "a{sv}" }) catch {};
     }
 
-    /// Refreshes one item's icon per call (round-robin), so a periodic
-    /// tick spreads the blocking D-Bus round-trips out instead of doing
-    /// them all at once. Drops an item after a few consecutive failures
-    /// (it's probably closed and its bus name is gone).
-    fn refreshOne(self: *Tray) void {
-        if (self.item_count == 0) return;
-        const c: *dbus.Connection = if (self.conn) |*conn| conn else return;
-        if (self.refresh_index >= self.item_count) self.refresh_index = 0;
-        const idx = self.refresh_index;
-        self.refresh_index += 1;
+    /// Asks for the icons that are due. Runs on the 1 s tick; nothing waits
+    /// for the answer, so a hung app can't hold up the bar.
+    fn tick(self: *Tray, now_ms: i64) void {
+        var i: usize = 0;
+        while (i < self.item_count) {
+            const item = &self.items[i];
+            if (item.request != 0 and now_ms - item.asked_ms >= TRAY_TIMEOUT_MS) {
+                if (!self.failed(i, now_ms)) continue; // removed: the next one is at `i`
+            }
+            if (item.request == 0 and now_ms >= item.due_ms) self.ask(item, false, now_ms);
+            i += 1;
+        }
+    }
 
-        fetchIconPixmap(c, &self.items[idx]) catch {
-            // No raw pixel data (common for apps like Steam/Spotify) — try
-            // resolving IconName to a real theme icon file instead.
-            fetchIconByName(self.gpa, c, &self.items[idx]) catch {
-                self.items[idx].fail_count += 1;
-                // Dropped after repeated failures of *both* — probably
-                // closed (bus name gone), since a stable app would succeed
-                // via one path or the other every cycle.
-                if (self.items[idx].fail_count >= 3) {
-                    self.removeItem(idx);
-                    self.refresh_index = idx;
+    fn ask(self: *Tray, item: *TrayItem, by_name: bool, now_ms: i64) void {
+        const c: *dbus.Connection = if (self.conn) |*conn| conn else return;
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(std.heap.page_allocator);
+        dbus.appendStringLike(&body, std.heap.page_allocator, "org.kde.StatusNotifierItem") catch return;
+        dbus.appendStringLike(&body, std.heap.page_allocator, if (by_name) "IconName" else "IconPixmap") catch return;
+        item.request = c.request(.{
+            .destination = item.busName(),
+            .path = item.itemPath(),
+            .interface = "org.freedesktop.DBus.Properties",
+            .member = "Get",
+        }, .{ .bytes = body.items, .signature = "ss" }) catch return;
+        item.asked_name = by_name;
+        item.asked_ms = now_ms;
+        item.due_ms = now_ms + TRAY_RECHECK_MS;
+    }
+
+    fn onReply(self: *Tray, msg: *const dbus.Message, now_ms: i64) void {
+        const serial = msg.reply_serial orelse return;
+        for (self.items[0..self.item_count], 0..) |*item, i| {
+            if (item.request == 0 or item.request != serial) continue;
+            item.request = 0;
+            const ok = msg.msg_type == .method_return;
+            if (!item.asked_name) {
+                if (ok) {
+                    if (applyIconPixmap(msg, item)) {
+                        item.fail_count = 0;
+                        return;
+                    } else |_| {}
                 }
+                // No raw pixel data (common for apps like Steam/Spotify):
+                // the icon's name, then.
+                const due = item.due_ms; // a NewIcon meanwhile stays due
+                self.ask(item, true, now_ms);
+                item.due_ms = @min(due, item.due_ms);
                 return;
-            };
-        };
-        self.items[idx].fail_count = 0;
+            }
+            if (ok) {
+                if (applyIconName(self.gpa, msg, item)) {
+                    item.fail_count = 0;
+                    return;
+                } else |_| {}
+            }
+            _ = self.failed(i, now_ms);
+            return;
+        }
+    }
+
+    /// Neither property gave an icon. Dropped after repeated failures:
+    /// probably closed, since a stable app succeeds via one path or the
+    /// other. False when the item was removed.
+    fn failed(self: *Tray, i: usize, now_ms: i64) bool {
+        const item = &self.items[i];
+        item.request = 0;
+        item.due_ms = now_ms + TRAY_RETRY_MS;
+        item.fail_count += 1;
+        if (item.fail_count < 3) return true;
+        self.removeItem(i);
+        return false;
+    }
+
+    fn onSignal(self: *Tray, msg: *const dbus.Message, now_ms: i64) void {
+        const member = msg.member orelse return;
+        const sender = msg.sender orelse return;
+        if (std.mem.eql(u8, member, "NewIcon")) {
+            for (self.items[0..self.item_count]) |*item| {
+                if (!std.mem.eql(u8, item.busName(), sender) or !std.mem.eql(u8, item.itemPath(), msg.path orelse "")) continue;
+                if (item.request == 0 and now_ms - item.asked_ms >= TRAY_MIN_MS) {
+                    self.ask(item, false, now_ms);
+                } else item.due_ms = item.asked_ms + TRAY_MIN_MS; // the tick asks
+            }
+        } else if (std.mem.eql(u8, member, "NameOwnerChanged")) {
+            var r = msg.bodyReader();
+            const name = r.readStringLike() catch return;
+            _ = r.readStringLike() catch return;
+            const owner = r.readStringLike() catch return;
+            if (owner.len > 0) return;
+            for (self.items[0..self.item_count], 0..) |*item, i| {
+                if (!std.mem.eql(u8, item.busName(), name)) continue;
+                self.removeItem(i);
+                return;
+            }
+        }
+    }
+
+    /// The icon theme changed: names resolve to other files now.
+    fn iconThemeChanged(self: *Tray) void {
+        for (self.items[0..self.item_count]) |*item| {
+            item.icon_name_len = 0;
+            item.due_ms = 0;
+        }
     }
 
     /// Activate (left click) and ContextMenu (right click) are both
@@ -6761,8 +6859,6 @@ fn realMain() !void {
     // The animation tick runs only while something animates (animTickWanted,
     // synced before every poll): an idle bar has no timer waking it.
     var anim_clock = shm_pool.AnimClock{ .fd = scroll_timer_fd, .interval_ms = SCROLL_INTERVAL_MS, .armed = true };
-    const tray_timer_fd = try createIntervalTimer(TRAY_REFRESH_SECONDS);
-    defer _ = posix.system.close(tray_timer_fd);
     defer _ = posix.system.close(timer_fd);
 
     // SIGUSR1 live-reload: a process-wide sigaction handler writes a byte to
@@ -6903,7 +6999,7 @@ fn realMain() !void {
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // mpris.fd() (players over D-Bus), refreshed below
         .{ .fd = scroll_timer_fd, .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // tray.pollFd(), refreshed below
-        .{ .fd = tray_timer_fd, .events = posix.POLL.IN, .revents = 0 },
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the tray refresh timer; slot kept so indices don't shift
         .{ .fd = sigusr1_fd, .events = posix.POLL.IN, .revents = 0 }, // [14]
         .{ .fd = sysstats_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [15]
         .{ .fd = battery_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [16]
@@ -7028,6 +7124,7 @@ fn realMain() !void {
             } else {
                 vol_sub_dead_since = 0;
             }
+            tray.tick(monoNowMs());
             // A playing track's position moves on every 2 s: smooth enough
             // for a thin line. (The drawAllBars below shows it.)
             if (@rem(second_count, 2) == 0) _ = mpris.tick(monoNowMs());
@@ -7217,22 +7314,6 @@ fn realMain() !void {
             tray.onReadable(); // shared: one D-Bus connection/icon set for every bar
             drawAllBars(bars[0..bar_count]);
         }
-        if (poll_fds[13].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(tray_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            tray.refreshOne();
-            // drawer_anim, not drawer_expanded — icons are still visible
-            // (fading) partway through a collapse even once drawer_expanded
-            // has already flipped back to false. Per-bar: each bar's own
-            // drawer independently decides whether it needs a redraw.
-            for (bars[0..bar_count]) |*b| {
-                if (b.drawer_anim > 0.0) {
-                    drawAndCommit(b) catch |err| {
-                        logging.err("draw failed: {}", .{err});
-                    };
-                }
-            }
-        }
         if (poll_fds[14].revents & posix.POLL.IN != 0) {
             // Drain the SIGUSR1 self-pipe. Multiple quick reloads coalesce
             // into a single reload below — fine for live config edits.
@@ -7347,6 +7428,7 @@ fn realMain() !void {
                     // A new theme: running apps and the trash re-resolve
                     // too (pins already do on every reload).
                     trash_icon.resolved = false;
+                    tray.iconThemeChanged();
                     for (&tail_icons) |*c| c.* = .{};
                 }
 

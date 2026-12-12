@@ -115,8 +115,11 @@ def fake_apps(kind):
                '<signal name="NewIcon"/></interface></node>')
         state = {"icon": "idle-test"}
         info = Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0]
-        bus.register_object("/StatusNotifierItem", info, None,
-                            lambda *a: GLib.Variant("s", state["icon"]), None)
+
+        def icon_name(*_):
+            print("asked for", state["icon"], flush=True)
+            return GLib.Variant("s", state["icon"])
+        bus.register_object("/StatusNotifierItem", info, None, icon_name, None)
 
         def register():
             try:
@@ -393,7 +396,15 @@ def check_changes(b, dock):
         return (reacts(b, "focus change", lambda: focus(2), 0.5)
                 + reacts(b, "focus change during title churn", lambda: focus(1), 0.5, churn=True))
     player = b.app("player")
-    return (reacts(b, "new song", lambda: player.send_signal(signal.SIGUSR1), 0.5)
+    tray = b.app("tray")
+    time.sleep(2)
+    # Asked for, not drawn: a tray outside the drawer is only visible while
+    # the drawer is open.
+    tray.send_signal(signal.SIGUSR1)
+    time.sleep(0.5)
+    asked = b.log("app").count("asked for idle-test-2")
+    icons = [] if asked == 1 else [f"tray app's new icon: asked for {asked} times instead of once"]
+    return (icons + reacts(b, "tray app closed", tray.terminate, 0.5) + reacts(b, "new song", lambda: player.send_signal(signal.SIGUSR1), 0.5)
             + reacts(b, "tag change", lambda: tag(2), 0.5)
             + reacts(b, "tag change during title churn", lambda: tag(3), 0.5, churn=True))
 
