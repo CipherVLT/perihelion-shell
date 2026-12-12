@@ -502,6 +502,42 @@ pub const FramePacer = struct {
     }
 };
 
+/// Whether anybody can see a surface that commits on its own schedule (the
+/// desktop cards). At most once a second a commit asks for a frame callback;
+/// one that stays away means locked, output off, or covered by a fullscreen
+/// window, and the callback comes as soon as that ends.
+pub const SeenProbe = struct {
+    pub const EVERY_MS: i64 = 1000;
+
+    waiting: bool = false,
+    sent_ms: i64 = 0,
+    done_ms: ?i64 = null,
+
+    /// The commit being made now should ask for a callback.
+    pub fn due(self: *const SeenProbe, now_ms: i64) bool {
+        return !self.waiting and (self.done_ms == null or now_ms - self.done_ms.? >= EVERY_MS);
+    }
+
+    pub fn sent(self: *SeenProbe, now_ms: i64) void {
+        self.waiting = true;
+        self.sent_ms = now_ms;
+    }
+
+    pub fn done(self: *SeenProbe, now_ms: i64) void {
+        self.waiting = false;
+        self.done_ms = now_ms;
+    }
+
+    pub fn unseen(self: *const SeenProbe, now_ms: i64) bool {
+        return self.waiting and now_ms - self.sent_ms >= FramePacer.UNSEEN_MS;
+    }
+
+    /// So late that it may have been lost: commit once more and ask again.
+    pub fn lost(self: *const SeenProbe, now_ms: i64) bool {
+        return self.waiting and now_ms - self.sent_ms >= FramePacer.WATCHDOG_MS;
+    }
+};
+
 /// Pacing for a surface that animates (Glance, the overview): after each
 /// committed animation frame, the next step waits for the compositor's
 /// frame callback instead of a 16 ms timer, so frames follow the output's
@@ -911,6 +947,19 @@ test "pacer: a callback that never comes is given up after the watchdog only whi
     _ = p.request();
     try tt.expect(!p.stuck(1000 + FramePacer.WATCHDOG_MS - 1));
     try tt.expect(p.stuck(1000 + FramePacer.WATCHDOG_MS));
+}
+
+test "probe: asks once a second, unseen while the answer is overdue" {
+    var p = SeenProbe{};
+    try tt.expect(p.due(0) and !p.unseen(99_999));
+    p.sent(1000);
+    try tt.expect(!p.due(9000)); // one at a time
+    try tt.expect(!p.unseen(1000 + FramePacer.UNSEEN_MS - 1));
+    try tt.expect(p.unseen(1000 + FramePacer.UNSEEN_MS) and !p.lost(1000 + FramePacer.UNSEEN_MS));
+    try tt.expect(p.lost(1000 + FramePacer.WATCHDOG_MS));
+    p.done(5000);
+    try tt.expect(!p.unseen(99_999) and !p.lost(99_999));
+    try tt.expect(!p.due(5999) and p.due(6000));
 }
 
 test "pacer: unseen while a committed frame's callback is overdue" {

@@ -516,7 +516,7 @@ def main():
             b.start([os.path.abspath(os.environ["LOCK_BIN"])], "lock", WAYLAND_DISPLAY="wayland-0")
         time.sleep(a.settle)
         r = measure(b, a.seconds, every, action)
-        if a.screenshot:
+        if a.screenshot and sc != "off":
             b.tool("grim", a.screenshot)
         if show_again:
             b.mango.tag = 4  # changed while hidden: must show when it's back
