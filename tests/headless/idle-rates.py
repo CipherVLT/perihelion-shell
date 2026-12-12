@@ -426,7 +426,9 @@ def check_changes(b, dock):
     time.sleep(0.5)
     asked = b.log("app").count("asked for idle-test-2")
     icons = [] if asked == 1 else [f"tray app's new icon: asked for {asked} times instead of once"]
-    return (icons + reacts(b, "tray app closed", tray.terminate, 0.5) + reacts(b, "new song", lambda: player.send_signal(signal.SIGUSR1), 0.5)
+    b.volume(55)
+    louder = reacts(b, "volume change", lambda: b.audio_event("Event 'change' on sink #35"), 0.5)
+    return (icons + louder + reacts(b, "tray app closed", tray.terminate, 0.5) + reacts(b, "new song", lambda: player.send_signal(signal.SIGUSR1), 0.5)
             + reacts(b, "tag change", lambda: tag(2), 0.5)
             + reacts(b, "tag change during title churn", lambda: tag(3), 0.5, churn=True))
 

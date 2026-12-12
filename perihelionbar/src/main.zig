@@ -4377,6 +4377,7 @@ var vol_open_bar: ?*Bar = null;
 /// instead of on the 5s timer's schedule. Event-driven; the timer poll
 /// stays as fallback. -1 when down (the 1s
 /// tick respawns past CAVA-style delay via vol_sub_dead_since).
+var vol_sub_events: volmath.EventFeed = .{};
 var vol_sub_fd: posix.fd_t = -1;
 /// The `pactl subscribe` behind vol_sub_fd, ended with it.
 var vol_sub_pid: c_int = -1;
@@ -4708,6 +4709,7 @@ fn volumePollFd(dock: bool, sub_fd: posix.fd_t, timer_fd: posix.fd_t) posix.fd_t
 /// to kick a prompt volume re-poll.
 fn startVolumeSubscribe() void {
     if (vol_sub_fd >= 0 or !volumeWatched(dock_mode)) return;
+    vol_sub_events = .{};
     var pipe_fds: [2]posix.fd_t = undefined;
     if (std.c.pipe(&pipe_fds) != 0) return;
     const read_fd = pipe_fds[0];
@@ -4724,7 +4726,8 @@ fn startVolumeSubscribe() void {
         _ = std.c.dup2(write_fd, 1);
         _ = posix.system.close(write_fd);
         _ = posix.system.close(read_fd);
-        var argv = [_:null]?[*:0]const u8{ "env", "pactl", "subscribe", null };
+        // LC_ALL=C: pactl translates the lines volmath.EventFeed reads.
+        var argv = [_:null]?[*:0]const u8{ "env", "LC_ALL=C", "pactl", "subscribe", null };
         _ = std.c.execve("/usr/bin/env", &argv, std.c.environ);
         std.c._exit(127);
     }
@@ -4734,24 +4737,23 @@ fn startVolumeSubscribe() void {
 }
 
 /// Drains pending subscribe events; true when the feed died (EOF/error) and
-/// the caller should close it for the 1s-tick respawn. Any events at all
-/// mean audio state may have moved — kick a volume re-poll (guarded
-/// no-op while one is in flight, so bursts coalesce).
+/// the caller should close it for the 1s-tick respawn. Only an event that
+/// can move the master level kicks a volume re-poll (guarded no-op while
+/// one is in flight, so bursts coalesce): most are clients coming and going,
+/// the re-poll's own pactl runs among them.
 fn readVolumeSubscribe(cmd: *PolledCommand) bool {
     if (vol_sub_fd < 0) return true;
     var chunk: [512]u8 = undefined;
-    var saw_data = false;
+    var moved = false;
     while (true) {
         const n = posix.read(vol_sub_fd, &chunk) catch |err| {
             if (err == error.WouldBlock) break;
             return true;
         };
         if (n == 0) return true;
-        saw_data = true;
+        if (vol_sub_events.add(chunk[0..n])) moved = true;
     }
-    // Events mean audio state may have moved — kick a volume re-poll. The
-    // fetch's in-flight guard coalesces a knob turn's burst into one run.
-    if (saw_data) startVolumeFetch(cmd);
+    if (moved) startVolumeFetch(cmd);
     return false;
 }
 
