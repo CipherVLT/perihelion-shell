@@ -16,8 +16,8 @@ Scenarios (the bar unless noted):
   player   a media player exists, paused
   playing  a media player plays (the progress line moves)
   audio    an audio client connects once a second; the volume never changes
-  volume   checks: a volume change is read (1 check, not a rate)
-  focus    checks: tag, focus and player changes reach the process
+  changes  checks, not rates: a tag change (bar) or a focus change (dock-changes)
+           is drawn promptly, alone and in the middle of title churn
   Prefix with dock- for the dock, e.g. dock-titles.
   shell    perihelion-shell with its default desktop cards (BINARY is the shell)
 
@@ -72,13 +72,15 @@ class FakeMango:
             separators=(",", ":"))
 
     def announce(self):
-        msg = (self.tags() + "\n").encode()
+        """Like Mango's printstatus(): the focused window first, then the tags."""
+        focused = json.dumps({"id": self.focus, "title": f"window {self.focus} title {self.title}"})
         with self.lock:
-            for w in list(self.watchers):
-                try:
-                    w.sendall(msg)
-                except OSError:
-                    self.watchers.remove(w)
+            for what, line in (("watch focusing-client", focused), ("watch all-tags", self.tags())):
+                for w in [x for x in self.watchers if x[0] == what]:
+                    try:
+                        w[1].sendall((line + "\n").encode())
+                    except OSError:
+                        self.watchers.remove(w)
 
     def _serve(self):
         while True:
@@ -96,7 +98,7 @@ class FakeMango:
         self.calls[cmd] += 1
         if cmd.startswith("watch"):
             with self.lock:
-                self.watchers.append(conn)
+                self.watchers.append((cmd, conn))
             return
         conn.sendall((self.clients() if cmd == "get all-clients" else self.tags()).encode() + b"\n")
         conn.close()
@@ -348,6 +350,41 @@ def show(name, r):
             print(f"  {k:8} " + ", ".join(f"{a} x{n}" for a, n in r[k].most_common()))
 
 
+def reacts(b, what, act, within, churn=False):
+    """Whether `act` is followed by a new frame within `within` seconds."""
+    if churn:
+        for _ in range(6):
+            b.mango.title += 1
+            b.mango.announce()
+            time.sleep(0.1)
+    else:
+        time.sleep(2.5)
+    before = b.commits()
+    t0 = time.monotonic()
+    act()
+    while time.monotonic() - t0 < within:
+        if b.commits() > before:
+            print(f"ok    {what}: drawn after {(time.monotonic() - t0) * 1000:.0f} ms")
+            return []
+        time.sleep(0.01)
+    return [f"{what}: nothing drawn within {within} s"]
+
+
+def check_changes(b, dock):
+    def tag(n):
+        b.mango.tag = n
+        b.mango.announce()
+
+    def focus(n):
+        b.mango.focus = n
+        b.mango.announce()
+    if dock:
+        return (reacts(b, "focus change", lambda: focus(2), 0.5)
+                + reacts(b, "focus change during title churn", lambda: focus(1), 0.5, churn=True))
+    return (reacts(b, "tag change", lambda: tag(2), 0.5)
+            + reacts(b, "tag change during title churn", lambda: tag(3), 0.5, churn=True))
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--fake-app":
         return fake_apps(sys.argv[2])
@@ -366,6 +403,10 @@ def main():
     bad = []
     try:
         time.sleep(2)
+        if sc == "changes":
+            time.sleep(a.settle)
+            bad = check_changes(b, dock)
+            sys.exit(bool(bad))
         every = action = None
         if sc in ("tray", "player", "playing"):
             b.app(sc)
@@ -387,8 +428,8 @@ def main():
                 bad.append(f"{k}/s {r[k]:.2f} is above {top}")
     finally:
         b.close()
-    for x in bad:
-        print("FAIL", x)
+        for x in bad:
+            print("FAIL", x)
     sys.exit(bool(bad))
 
 

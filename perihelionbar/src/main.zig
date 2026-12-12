@@ -1610,6 +1610,75 @@ fn tailButtonWidth(font: *font_mod.Font, g: *const UnpinnedGroup) i64 {
     return textPixelWidth(font, g.name());
 }
 
+/// Reassembles one of Mango's `watch` streams into its lines and drops the
+/// repeats. Mango announces all tags on many occasions that change none of
+/// them (every title change of a focused window, for one), and the line
+/// already holds what `get all-tags` would answer, so nothing needs to be
+/// asked back.
+const WatchStream = struct {
+    buf: [16 * 1024]u8 = undefined,
+    len: usize = 0,
+    last: ?u64 = null, // hash of the last line
+
+    const Event = union(enum) {
+        none, // no complete line yet
+        same, // the same line again
+        changed: []const u8, // the new line (valid until the next call)
+        lost, // longer than the buffer: ask Mango instead
+        closed,
+    };
+
+    fn onReadable(self: *WatchStream, fd: posix.fd_t) Event {
+        const n = posix.read(fd, self.buf[self.len..]) catch return .closed;
+        if (n == 0) return .closed;
+        return self.added(n);
+    }
+
+    /// `n` more bytes are in `buf`. With several lines queued only the newest
+    /// counts.
+    fn added(self: *WatchStream, n: usize) Event {
+        self.len += n;
+        const data = self.buf[0..self.len];
+        const end = std.mem.lastIndexOfScalar(u8, data, '\n') orelse {
+            if (self.len < self.buf.len) return .none;
+            self.len = 0;
+            self.last = null;
+            return .lost;
+        };
+        const start = if (std.mem.lastIndexOfScalar(u8, data[0..end], '\n')) |p| p + 1 else 0;
+        const hash = std.hash.Wyhash.hash(0, data[start..end]);
+        if (end + 1 != data.len) {
+            // The start of the next one is here already; its rest follows in
+            // a later read, which then reports the newest state.
+            const rest = data.len - (end + 1);
+            std.mem.copyForwards(u8, self.buf[0..rest], data[end + 1 ..]);
+            self.len = rest;
+            return .none;
+        }
+        self.len = 0;
+        if (self.last == hash) return .same;
+        self.last = hash;
+        return .{ .changed = data[start..end] };
+    }
+};
+
+/// Whether this process draws running windows: only the dock does (the
+/// launcher module is retired on the top bar), so the bar asks for no list.
+fn runningShown() bool {
+    return !retiredOnBar(.launchers);
+}
+
+/// Opens a long-lived `watch` connection to Mango, or -1.
+fn watchMango(sock_path: []const u8, comptime what: []const u8) posix.fd_t {
+    const fd = connectUnixSocket(sock_path) catch return -1;
+    const cmd = "watch " ++ what ++ "\n";
+    if (std.c.write(fd, cmd, cmd.len) != @as(isize, @intCast(cmd.len))) {
+        _ = posix.system.close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 /// Live window list the launcher/taskbar layer reads. Global (like
 /// current_config/launcher_icons/hover_frame) so the half-dozen draw Width
 /// helpers don't all grow a new parameter for one feature's data.
@@ -6337,6 +6406,35 @@ fn drawAllBars(bars: []Bar) void {
     }
 }
 
+/// The compositor said something on its event stream: update the workspace
+/// rail and, in the dock, the running windows.
+fn onCompositorEvent(slot: *posix.pollfd, workspaces: *Workspaces, stream: *WatchStream, bars: []Bar) void {
+    const sig_before = activeWorkspaceSig(workspaces.list.items);
+    switch (workspaces.mode) {
+        // Hyprland names the event, not the new state: drain what is queued
+        // and re-read the workspaces.
+        .hyprland => {
+            var drain_buf: [4096]u8 = undefined;
+            _ = posix.read(slot.fd, &drain_buf) catch {};
+            workspaces.refresh() catch |err| logging.warn("workspaces refresh failed: {}", .{err});
+        },
+        .mango => switch (stream.onReadable(slot.fd)) {
+            .none, .same => return,
+            .changed => |json| workspaces.scanMango(json) catch |err| logging.warn("workspaces refresh failed: {}", .{err}),
+            .lost => workspaces.refresh() catch |err| logging.warn("workspaces refresh failed: {}", .{err}),
+            .closed => {
+                logging.warn("workspaces: Mango closed the tag stream", .{});
+                slot.fd = -1; // poll() skips it; a closed socket stays readable
+                return;
+            },
+        },
+    }
+    if (activeWorkspaceSig(workspaces.list.items) != sig_before) ws_motion_until_ms = monoNowMs() + WS_MOTION_MS;
+    // Windows may have opened or closed with it.
+    if (runningShown()) _ = running_state.refresh() catch false;
+    drawAllBars(bars);
+}
+
 pub fn main() void {
     cli_version.handle("perihelion-bar");
     logging.init(if (getenv("PERIHELIONBAR_DOCK") != null) "perihelion-dock" else "perihelion-bar");
@@ -6517,16 +6615,19 @@ fn realMain() !void {
         // Mango's change channel: on the same socket as commands, sending
         // "watch all-tags\n" keeps the connection open and streams a full
         // refresh frame after every tag change.
-        const fd = connectUnixSocket(std.mem.sliceTo(sig, 0)) catch break :blk -1;
-        const cmd = "watch all-tags\n";
-        if (std.c.write(fd, cmd, cmd.len) != @as(isize, @intCast(cmd.len))) {
-            _ = posix.system.close(fd);
-            break :blk -1;
-        }
-        break :blk fd;
+        break :blk watchMango(std.mem.sliceTo(sig, 0), "all-tags");
     } else -1;
     defer if (comp_event_fd >= 0) {
         _ = posix.system.close(comp_event_fd);
+    };
+    // The dock marks the focused window, and a focus change alone leaves the
+    // tags as they are: Mango has a stream for that too.
+    const focus_fd: posix.fd_t = if (runningShown() and workspaces.mode == .mango and mango_sig != null)
+        watchMango(std.mem.sliceTo(mango_sig.?, 0), "focusing-client")
+    else
+        -1;
+    defer if (focus_fd >= 0) {
+        _ = posix.system.close(focus_fd);
     };
 
     var weather: BarWeather = .{};
@@ -6827,12 +6928,16 @@ fn realMain() !void {
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [33] makoctl pipe, refreshed below
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [34] Control Center state read
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [35] brightnessctl (slider)
+        .{ .fd = focus_fd, .events = posix.POLL.IN, .revents = 0 }, // [36] Mango's focused window (dock)
     };
     comptime {
         if (MAX_CUSTOM_SCRIPTS != 4) @compileError("poll_fds' custom-script slots [21..28] are hand-unrolled for MAX_CUSTOM_SCRIPTS == 4; update both if that changes");
     }
 
     var second_count: i64 = 0;
+    var tag_stream: WatchStream = .{};
+    var focus_stream: WatchStream = .{};
+    var focus_id: ?i32 = null;
 
     while (true) {
         // Flush any outstanding requests (e.g. from the last commit) before
@@ -6902,7 +7007,7 @@ fn realMain() !void {
             // drawAllBars at the end of this tick picks up any change.
             // Silent on failure (the event path above already warns, and a
             // dead compositor socket would otherwise spam once per 2s).
-            if (@rem(second_count, 2) == 0) {
+            if (runningShown() and @rem(second_count, 2) == 0) {
                 _ = running_state.refresh() catch false;
                 // New arrivals get their taskbar icons outside the draw
                 // path (SVG raster would hitch frames), bounded per tick.
@@ -6949,27 +7054,22 @@ fn realMain() !void {
             drawAllBars(bars[0..bar_count]);
         }
         if (poll_fds[2].revents & posix.POLL.IN != 0) {
-            // Don't bother parsing which event(s) arrived — just drain
-            // what's queued and re-fetch the full workspace/tag list. Simpler
-            // than tracking the compositor's various workspace event payloads,
-            // and cheap enough for something that only fires on user action.
-            var drain_buf: [4096]u8 = undefined;
-            _ = posix.read(comp_event_fd, &drain_buf) catch {};
-            const sig_before = activeWorkspaceSig(workspaces.list.items);
-            workspaces.refresh() catch |err| {
-                logging.warn("workspaces refresh failed: {}", .{err});
-            };
-            if (activeWorkspaceSig(workspaces.list.items) != sig_before) {
-                ws_motion_until_ms = monoNowMs() + WS_MOTION_MS;
+            onCompositorEvent(&poll_fds[2], &workspaces, &tag_stream, bars[0..bar_count]);
+        }
+        if (poll_fds[36].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) {
+            switch (focus_stream.onReadable(poll_fds[36].fd)) {
+                // The line also changes with the title; only another window
+                // is news.
+                .changed => |json| {
+                    const id = extractJsonInt(json, "\"id\"");
+                    if (id != focus_id) {
+                        focus_id = id;
+                        if (running_state.refresh() catch false) drawAllBars(bars[0..bar_count]);
+                    }
+                },
+                .closed => poll_fds[36].fd = -1, // the 2 s look at the windows stays
+                .none, .same, .lost => {},
             }
-            // Same event means windows may have opened/closed/focused —
-            // re-read the client list so dots and tail track it.
-            const running_changed = running_state.refresh() catch |err| blk: {
-                logging.warn("running apps refresh failed: {}", .{err});
-                break :blk false;
-            };
-            _ = running_changed;
-            drawAllBars(bars[0..bar_count]);
         }
         // POLLHUP (not just POLLIN) needs to trigger a read attempt too:
         // once a pipe is fully drained and its write end has closed, Linux
@@ -13205,6 +13305,32 @@ fn barBufferReleased(p: *anyopaque) void {
 // Tests — bezel breathing math (pure, no display).
 // Run: zig test src/main.zig -lc -fllvm -flld <bar link flags below>
 // ---------------------------------------------------------------------
+
+test "watch stream: repeats are dropped, split and queued announcements come out whole" {
+    const t = std.testing;
+    const S = struct {
+        fn feed(st: *WatchStream, bytes: []const u8) WatchStream.Event {
+            @memcpy(st.buf[st.len..][0..bytes.len], bytes);
+            return st.added(bytes.len);
+        }
+    };
+    var st: WatchStream = .{};
+    try t.expectEqualStrings("one", S.feed(&st, "one\n").changed);
+    try t.expect(S.feed(&st, "one\n") == .same);
+    try t.expect(S.feed(&st, "one\none\n") == .same);
+    try t.expect(S.feed(&st, "tw") == .none);
+    try t.expectEqualStrings("two", S.feed(&st, "o\n").changed);
+    // Two queued: the newest counts, even when it equals the last one seen.
+    try t.expectEqualStrings("three", S.feed(&st, "two\nthree\n").changed);
+    // A whole one plus the start of the next: the newest state is on its way.
+    try t.expect(S.feed(&st, "four\nfi") == .none);
+    try t.expectEqualStrings("five", S.feed(&st, "ve\n").changed);
+    // Longer than the buffer: the caller asks Mango instead.
+    @memset(&st.buf, 'x');
+    st.len = 0;
+    try t.expect(st.added(st.buf.len) == .lost);
+    try t.expectEqualStrings("five", S.feed(&st, "five\n").changed);
+}
 
 test "cava: redraw only on changed values, at most every 33 ms" {
     const t = std.testing;
