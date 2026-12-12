@@ -16,8 +16,8 @@ Scenarios (the bar unless noted):
   player   a media player exists, paused
   playing  a media player plays (the progress line moves)
   audio    an audio client connects once a second; the volume never changes
-  changes  checks, not rates: a tag change (bar) or a focus change (dock-changes)
-           is drawn promptly, alone and in the middle of title churn
+  changes  checks, not rates: a new song, a tag change (bar) or a focus change
+           (dock-changes) is drawn promptly, also in the middle of title churn
   Prefix with dock- for the dock, e.g. dock-titles.
   shell    perihelion-shell with its default desktop cards (BINARY is the shell)
 
@@ -137,10 +137,18 @@ def fake_apps(kind):
         iface = "org.mpris.MediaPlayer2.Player"
         xml = (f'<node><interface name="{iface}"><property name="PlaybackStatus" type="s" access="read"/>'
                '<property name="Metadata" type="a{sv}" access="read"/>'
-               '<property name="Position" type="x" access="read"/></interface></node>')
+               '<property name="Position" type="x" access="read"/>'
+               + "".join(f'<property name="{c}" type="b" access="read"/>' for c in
+                         ("CanControl", "CanPlay", "CanPause", "CanSeek", "CanGoNext", "CanGoPrevious"))
+               + '</interface><interface name="org.mpris.MediaPlayer2">'
+               '<property name="Identity" type="s" access="read"/></interface></node>')
         state = {"status": "Playing" if kind == "playing" else "Paused", "title": "First song", "t0": time.time()}
 
         def prop(_c, _s, _p, _i, name):
+            if name.startswith("Can"):
+                return GLib.Variant("b", True)
+            if name == "Identity":
+                return GLib.Variant("s", "Idle test")
             if name == "PlaybackStatus":
                 return GLib.Variant("s", state["status"])
             if name == "Position":
@@ -151,8 +159,8 @@ def fake_apps(kind):
             return GLib.Variant("a{sv}", {"mpris:length": GLib.Variant("x", 200000000),
                                           "xesam:title": GLib.Variant("s", state["title"]),
                                           "xesam:artist": GLib.Variant("as", ["Somebody"])})
-        bus.register_object("/org/mpris/MediaPlayer2", Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0],
-                            None, prop, None)
+        for i in Gio.DBusNodeInfo.new_for_xml(xml).interfaces:
+            bus.register_object("/org/mpris/MediaPlayer2", i, None, prop, None)
         Gio.bus_own_name_on_connection(bus, "org.mpris.MediaPlayer2.idletest", 0, None, None)
         print("registered", flush=True)
 
@@ -381,7 +389,9 @@ def check_changes(b, dock):
     if dock:
         return (reacts(b, "focus change", lambda: focus(2), 0.5)
                 + reacts(b, "focus change during title churn", lambda: focus(1), 0.5, churn=True))
-    return (reacts(b, "tag change", lambda: tag(2), 0.5)
+    player = b.app("player")
+    return (reacts(b, "new song", lambda: player.send_signal(signal.SIGUSR1), 0.5)
+            + reacts(b, "tag change", lambda: tag(2), 0.5)
             + reacts(b, "tag change during title churn", lambda: tag(3), 0.5, churn=True))
 
 
@@ -393,6 +403,7 @@ def main():
     ap.add_argument("scenario")
     ap.add_argument("--seconds", type=float, default=20)
     ap.add_argument("--settle", type=float, default=6)
+    ap.add_argument("--screenshot", help="PNG of the headless screen at the end (needs grim)")
     for k in ("wakeups", "commits", "commands"):
         ap.add_argument(f"--max-{k}", type=float)
     a = ap.parse_args()
@@ -421,6 +432,8 @@ def main():
             every = 1
         time.sleep(a.settle)
         r = measure(b, a.seconds, every, action)
+        if a.screenshot:
+            subprocess.run(["grim", a.screenshot], env={**b.env, "WAYLAND_DISPLAY": "wayland-0"}, check=True)
         show(a.scenario, r)
         for k in ("wakeups", "commits", "commands"):
             top = getattr(a, f"max_{k}")

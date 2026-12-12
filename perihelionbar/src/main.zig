@@ -11,6 +11,7 @@ const xdg = wayland.client.xdg;
 const zwp = wayland.client.zwp;
 
 const dbus = @import("dbus.zig");
+const mpris_mod = @import("mpris.zig");
 const font_mod = @import("font.zig");
 const icontheme = @import("icontheme.zig");
 const dbusmenu = @import("dbusmenu.zig");
@@ -6109,7 +6110,7 @@ const Bar = struct {
     weather: *BarWeather,
     pacman: *PolledCommand,
     volume: *PolledCommand,
-    mpris: *PolledCommand,
+    mpris: *const mpris_mod.Players,
     tray: *Tray,
     font: *font_mod.Font,
     compositor: *wl.Compositor,
@@ -6638,8 +6639,8 @@ fn realMain() !void {
     var volume: PolledCommand = .{};
     if (volumeWatched(dock_mode)) startVolumeFetch(&volume);
     startVolumeSubscribe();
-    var mpris: PolledCommand = .{};
-    startMprisFetch(&mpris);
+    var mpris = mpris_mod.Players.init();
+    defer mpris.deinit();
     // Dock mode: the top bar hosts the tray (one StatusNotifierWatcher).
     var tray = if (dock_mode) Tray{ .gpa = gpa } else Tray.init(gpa);
     defer tray.deinit();
@@ -6754,11 +6755,6 @@ fn realMain() !void {
     defer _ = posix.system.close(volume_timer_fd);
     defer if (volume.pending_fd >= 0) {
         _ = posix.system.close(volume.pending_fd);
-    };
-    const mpris_timer_fd = try createIntervalTimer(MPRIS_REFRESH_SECONDS);
-    defer _ = posix.system.close(mpris_timer_fd);
-    defer if (mpris.pending_fd >= 0) {
-        _ = posix.system.close(mpris.pending_fd);
     };
     const scroll_timer_fd = try createMsIntervalTimer(SCROLL_INTERVAL_MS);
     defer _ = posix.system.close(scroll_timer_fd);
@@ -6878,7 +6874,7 @@ fn realMain() !void {
         closeCava();
         closeVolumeSubscribe();
     }
-    // cava starts with the first mpris fetch that finds a player Playing
+    // cava starts with the first media text that has a player Playing
     // (cavaUpdate), not at startup.
     initBacklight();
     initNotifications();
@@ -6900,8 +6896,8 @@ fn realMain() !void {
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // pacman_updates.pending_fd
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // volume_timer_fd, only while no subscribe feed (volumePollFd)
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // volume.pending_fd
-        .{ .fd = mpris_timer_fd, .events = posix.POLL.IN, .revents = 0 },
-        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // mpris.pending_fd
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the playerctl timer; slot kept so indices don't shift
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // mpris.fd() (players over D-Bus), refreshed below
         .{ .fd = scroll_timer_fd, .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // tray.pollFd(), refreshed below
         .{ .fd = tray_timer_fd, .events = posix.POLL.IN, .revents = 0 },
@@ -6947,7 +6943,7 @@ fn realMain() !void {
         poll_fds[6].fd = pacman_updates.pending_fd;
         poll_fds[7].fd = volumePollFd(dock_mode, vol_sub_fd, volume_timer_fd);
         poll_fds[8].fd = volume.pending_fd;
-        poll_fds[10].fd = mpris.pending_fd;
+        poll_fds[10].fd = mpris.fd();
         poll_fds[12].fd = tray.pollFd(); // -1 if the tray failed to set up; poll() ignores it
         poll_fds[20].fd = net_ssid.pending_fd;
         poll_fds[22].fd = custom_scripts[0].pending_fd;
@@ -7028,6 +7024,10 @@ fn realMain() !void {
             } else {
                 vol_sub_dead_since = 0;
             }
+            // A playing track's position moves on every 2 s: smooth enough
+            // for a thin line. (The drawAllBars below shows it.)
+            if (@rem(second_count, 2) == 0) _ = mpris.tick(monoNowMs());
+            if (mprisAnyPlaying(mpris.text())) cava_last_playing_tick = second_count;
             // cava runs only while something draws with it and a player
             // played in the last CAVA_IDLE_STOP_SECONDS; a dead one is
             // retried on a slow timer (it can exit on its own when the audio
@@ -7133,15 +7133,8 @@ fn realMain() !void {
                 drawAllBars(bars[0..bar_count]);
             }
         }
-        if (poll_fds[9].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(mpris_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            startMprisFetch(&mpris);
-        }
         if (poll_fds[10].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) {
-            if (mpris.onReadable()) {
-                _ = posix.system.close(mpris.pending_fd);
-                mpris.pending_fd = -1;
+            if (mpris.onReadable(monoNowMs())) {
                 if (mprisAnyPlaying(mpris.text())) cava_last_playing_tick = second_count;
                 _ = cavaUpdate(second_count);
                 drawAllBars(bars[0..bar_count]);
@@ -7789,7 +7782,7 @@ const CAVA_NEVER: i64 = std.math.minInt(i64) / 4;
 /// 12.5 MB RSS on the real session), so only stopping it saves that.
 const CAVA_IDLE_STOP_SECONDS: i64 = 10;
 
-/// The 1 Hz tick of the last mpris fetch that found a player Playing.
+/// The last 1 Hz tick at which a player was Playing.
 var cava_last_playing_tick: i64 = CAVA_NEVER;
 
 /// Whether cava should be running: something draws with it and a player
@@ -7798,7 +7791,7 @@ fn cavaShouldRun(wanted: bool, now_tick: i64, last_playing_tick: i64) bool {
     return wanted and now_tick - last_playing_tick < CAVA_IDLE_STOP_SECONDS;
 }
 
-/// Whether the mpris fetch output (MPRIS_SCRIPT) says any player is
+/// Whether the media text (mpris.zig, Players.text) says any player is
 /// Playing: the player shown is ("PLAYER|Playing|..."), or a third line
 /// "playing" says another one is.
 fn mprisAnyPlaying(raw: []const u8) bool {
@@ -7828,7 +7821,7 @@ fn cavaIdleStop() bool {
 }
 
 /// Starts or stops cava for the state now (1 Hz tick, and right after an
-/// mpris fetch so playback starts it without waiting for the tick). At most
+/// media change so playback starts it without waiting for the tick). At most
 /// one cava: startCavaFetch is a no-op while one runs. A cava that died on
 /// its own is restarted no sooner than CAVA_RESPAWN_SECONDS later. Returns
 /// whether the bar needs a redraw.
@@ -8430,7 +8423,6 @@ fn startCustomScriptFetch(cmd: *PolledCommand, command: []const u8) void {
 
 const PACMAN_REFRESH_SECONDS: i64 = 3600; // matches custom/pacman's "interval": 3600
 const VOLUME_REFRESH_SECONDS: i64 = 5; // wireplumber has no interval (event-driven); polled here instead
-const MPRIS_REFRESH_SECONDS: i64 = 2; // mpris has no interval either (also event-driven); polled here instead
 const SCROLL_INTERVAL_MS: i64 = 60; // drawer fade + hover/morph animation tick
 const DRAWER_ANIM_STEP: f32 = 0.25; // fraction of the fade per SCROLL_INTERVAL_MS tick (~240ms full fade)
 
@@ -8598,47 +8590,7 @@ fn startVolumeFetch(cmd: *PolledCommand) void {
     cmd.startFetch("/bin/sh", &argv);
 }
 
-// Finds the first playerctl-visible player that's actually Playing or
-// Paused and prints two lines: "PLAYER|STATUS|ARTIST - TITLE" then
-// "POSITION|LENGTH" (the player name is used to target play/pause/prev/next
-// clicks at this exact player via spawnPlayerctlCommand, not just for
-// display). Position/length are MPRIS microseconds for the progress
-// underline; players that don't report them leave the fields empty and the
-// bar simply shows no progress. Two lines (not extra |-fields) because track
-// titles may contain '|' themselves — the second line carries only integers,
-// so it parses unambiguously. (Same convention as perihelionbar-shell's
-// MPRIS_SCRIPT, which uses \x1f separators for the same reason; a second
-// line is simpler here since this script already prints exactly one.)
-// Deliberately not filtered by player name (~/.config/waybar/config's old
-// "mpris" module ignored "firefox" entirely, which also hides every
-// Firefox-family browser tab — Zen Browser registers as
-// "firefox.instance_<pid>" too, same as vanilla Firefox) — instead skips
-// Stopped entries, which is what that filter was really working around:
-// Firefox-family browsers leave a stale "Stopped" MPRIS entry with the last
-// tab's title lingering after the tab closes.
-// No output at all if every visible player is Stopped/none exist — same
-// as the real module in that case. When the player shown is not Playing, a
-// third line "playing" says another player is (one `playerctl -a status`,
-// only then), so the cava idle-stop (cavaUpdate) never stops the equalizer
-// during playback just because a paused player is listed first.
-const MPRIS_SCRIPT =
-    \\for p in $(playerctl -l 2>/dev/null); do
-    \\  out=$(playerctl -p "$p" metadata --format "{{status}}|{{artist}} - {{title}}" 2>/dev/null) || continue
-    \\  case "$out" in Stopped\|*) continue;; esac
-    \\  pos=$(playerctl -p "$p" position 2>/dev/null) || pos=""
-    \\  len=$(playerctl -p "$p" metadata mpris:length 2>/dev/null) || len=""
-    \\  printf '%s|%s\n%s|%s' "$p" "$out" "$pos" "$len"
-    \\  case "$out" in Playing\|*) ;; *) case "$(playerctl -a status 2>/dev/null)" in *Playing*) printf '\nplaying';; esac;; esac
-    \\  break
-    \\done
-;
-
-fn startMprisFetch(cmd: *PolledCommand) void {
-    var argv = [_:null]?[*:0]const u8{ "sh", "-c", MPRIS_SCRIPT, null };
-    cmd.startFetch("/bin/sh", &argv);
-}
-
-/// Parses playerctl's decimal-seconds position ("211.716851", or a bare
+/// Parses mpris.zig's decimal-seconds position ("211.716851", or a bare
 /// integer) into integer microseconds, or -1 when malformed. Integer math
 /// only — no float parsing.
 fn parseMprisPos(s: []const u8) i64 {
@@ -8668,7 +8620,7 @@ fn parseMprisPos(s: []const u8) i64 {
 /// into `buf`. Hand-rolled integer parsing (assumes exactly the two decimal
 /// places wpctl always prints) rather than std.fmt.parseFloat, to sidestep
 /// yet another moving-target stdlib API.
-/// Turns MPRIS_SCRIPT's "STATUS|ARTIST - TITLE" into "STATUS ARTIST -
+/// Turns mpris.zig's "STATUS|ARTIST - TITLE" into "STATUS ARTIST -
 /// TITLE" for display (drawMpris uppercases it at draw time).
 /// Encodes one codepoint as UTF-8 into `out` (needs >= 4 bytes), returning
 /// how many bytes were written. Zig's `\u{}` string escape only works for
@@ -13352,69 +13304,19 @@ test "cava: redraw only on changed values, at most every 33 ms" {
     try t.expect(!cavaGate(&st, 5000)); // then silence: nothing more
 }
 
-/// Runs MPRIS_SCRIPT with a stand-in `playerctl` shell function (players
-/// from $PL, each one's status from $ST_<name>) and returns its output.
-fn testRunMprisScript(env: [*:null]const ?[*:0]const u8, out: []u8) ![]const u8 {
-    const fake =
-        \\playerctl() {
-        \\  case "$1" in
-        \\  -l) for q in $PL; do echo "$q"; done ;;
-        \\  -a) for q in $PL; do eval "echo \$ST_$q"; done ;;
-        \\  -p) p=$2; shift 2
-        \\      case "$1" in
-        \\      metadata) if [ "$2" = --format ]; then eval "printf '%s|A - T\n' \"\$ST_$p\""; else echo 200000000; fi ;;
-        \\      position) echo 1.5 ;;
-        \\      esac ;;
-        \\  esac
-        \\}
-        \\
-    ;
-    const script = fake ++ MPRIS_SCRIPT;
-    var argv = [_:null]?[*:0]const u8{ "sh", "-c", script, null };
-    var fds: [2]posix.fd_t = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), std.c.pipe(&fds));
-    const pid = spawn.forkChild(.owned);
-    if (pid == 0) {
-        _ = std.c.dup2(fds[1], 1);
-        _ = posix.system.close(fds[0]);
-        _ = posix.system.close(fds[1]);
-        _ = std.c.execve("/bin/sh", &argv, env);
-        std.c._exit(127);
-    }
-    _ = posix.system.close(fds[1]);
-    defer _ = posix.system.close(fds[0]);
-    var len: usize = 0;
-    while (len < out.len) {
-        const n = try posix.read(fds[0], out[len..]);
-        if (n == 0) break;
-        len += n;
-    }
-    _ = std.c.waitpid(pid, null, 0);
-    return out[0..len];
+test {
+    _ = mpris_mod; // its tests run with the bar's
 }
 
 test "cava idle-stop: any MPRIS player Playing keeps it, 10 s of none stops it" {
     const t = std.testing;
-    // What the bar sees from the mpris fetch.
+    // What the bar sees from mpris.zig.
     try t.expect(mprisAnyPlaying("spotify|Playing|A - T\n1.5|200000000"));
     try t.expect(!mprisAnyPlaying("spotify|Paused|A - T\n1.5|200000000"));
     try t.expect(mprisAnyPlaying("spotify|Paused|A - T\n1.5|200000000\nplaying"));
     try t.expect(!mprisAnyPlaying(""));
     try t.expect(!mprisAnyPlaying("x|Playing")); // a status needs its track field
     try t.expect(!mprisAnyPlaying("odd|Paused|Playing| - title\n|")); // "Playing" inside the title
-
-    // The real script, with a stand-in playerctl.
-    var out: [256]u8 = undefined;
-    var paused_then_playing = [_:null]?[*:0]const u8{ "PL=a b", "ST_a=Paused", "ST_b=Playing", "PATH=/usr/bin:/bin", null };
-    const mixed = try testRunMprisScript(&paused_then_playing, &out);
-    try t.expectEqualStrings("a|Paused|A - T\n1.5|200000000\nplaying", mixed);
-    try t.expect(mprisAnyPlaying(mixed));
-    var playing = [_:null]?[*:0]const u8{ "PL=a", "ST_a=Playing", "PATH=/usr/bin:/bin", null };
-    try t.expectEqualStrings("a|Playing|A - T\n1.5|200000000", try testRunMprisScript(&playing, &out));
-    var paused = [_:null]?[*:0]const u8{ "PL=a b", "ST_a=Paused", "ST_b=Stopped", "PATH=/usr/bin:/bin", null };
-    try t.expect(!mprisAnyPlaying(try testRunMprisScript(&paused, &out)));
-    var stopped = [_:null]?[*:0]const u8{ "PL=a", "ST_a=Stopped", "PATH=/usr/bin:/bin", null };
-    try t.expectEqualStrings("", try testRunMprisScript(&stopped, &out));
 
     // The rule: only while wanted, and until 10 s after the last Playing.
     try t.expect(cavaShouldRun(true, 100, 100));

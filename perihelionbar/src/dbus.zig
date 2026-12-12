@@ -44,11 +44,14 @@ fn connectUnixSocket(path: []const u8) !posix.fd_t {
 }
 
 /// Parses "unix:path=/run/user/1000/bus" (the common case) out of
-/// $DBUS_SESSION_BUS_ADDRESS. Doesn't handle "unix:abstract=" (abstract
-/// sockets) or any of the other transports D-Bus supports — those aren't
-/// what a normal Linux desktop session sets.
+/// $DBUS_SESSION_BUS_ADDRESS; unset means $XDG_RUNTIME_DIR/bus, as in every
+/// D-Bus library. Doesn't handle "unix:abstract=" (abstract sockets) or the
+/// other transports D-Bus supports: a normal Linux desktop session sets none.
 fn sessionBusSocketPath(buf: []u8) ![]const u8 {
-    const addr = std.mem.sliceTo(getenv("DBUS_SESSION_BUS_ADDRESS") orelse return error.NoSessionBus, 0);
+    const addr = std.mem.sliceTo(getenv("DBUS_SESSION_BUS_ADDRESS") orelse {
+        const dir = std.mem.sliceTo(getenv("XDG_RUNTIME_DIR") orelse return error.NoSessionBus, 0);
+        return std.fmt.bufPrint(buf, "{s}/bus", .{dir}) catch error.PathTooLong;
+    }, 0);
     const needle = "unix:path=";
     const idx = std.mem.indexOf(u8, addr, needle) orelse return error.UnsupportedTransport;
     var path: []const u8 = addr[idx + needle.len ..];
@@ -174,6 +177,37 @@ pub const Connection = struct {
             // not general dispatch.
             msg.deinit();
         }
+    }
+
+    /// Sends a method call without waiting; the reply arrives through
+    /// readMessage with this serial as its reply_serial.
+    pub fn request(self: *Connection, target: CallTarget, body: Body) !u32 {
+        const serial = self.nextSerial();
+        const raw = try buildMessage(std.heap.c_allocator, .method_call, serial, .{
+            .path = target.path,
+            .interface = target.interface,
+            .member = target.member,
+            .destination = target.destination,
+            .signature = if (body.signature.len > 0) body.signature else null,
+        }, body.bytes);
+        defer std.heap.c_allocator.free(raw);
+        try writeAll(self.fd, raw);
+        return serial;
+    }
+
+    /// Subscribes to the signals `rule` describes. Not waited for; the
+    /// bus's empty answer is one more message to ignore.
+    pub fn addMatch(self: *Connection, rule: []const u8) !void {
+        const gpa = std.heap.c_allocator;
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(gpa);
+        try appendStringLike(&body, gpa, rule);
+        _ = try self.request(.{
+            .destination = "org.freedesktop.DBus",
+            .path = "/org/freedesktop/DBus",
+            .interface = "org.freedesktop.DBus",
+            .member = "AddMatch",
+        }, .{ .bytes = body.items, .signature = "s" });
     }
 
     /// Sends a message with no reply expected (a METHOD_RETURN we're
@@ -439,6 +473,87 @@ pub const Reader = struct {
 
     pub fn readI32(self: *Reader) !i32 {
         return @bitCast(try self.readU32());
+    }
+
+    pub fn readU64(self: *Reader) !u64 {
+        try self.alignTo(8);
+        if (self.pos + 8 > self.bytes.len) return error.Truncated;
+        defer self.pos += 8;
+        return std.mem.readInt(u64, self.bytes[self.pos..][0..8], .little);
+    }
+
+    /// Skips one value of type `sig` (a variant's signature: one complete
+    /// type).
+    pub fn skip(self: *Reader, sig: []const u8) !void {
+        var rest = sig;
+        try self.skipType(&rest, 0);
+    }
+
+    fn alignmentOf(c: u8) usize {
+        return switch (c) {
+            'y', 'g', 'v' => 1,
+            'n', 'q' => 2,
+            'x', 't', 'd', '(', '{' => 8,
+            else => 4,
+        };
+    }
+
+    fn advance(self: *Reader, n: usize) !void {
+        if (n > self.bytes.len - self.pos) return error.Truncated;
+        self.pos += n;
+    }
+
+    fn skipType(self: *Reader, sig: *[]const u8, depth: u8) !void {
+        if (depth > 64 or sig.len == 0) return error.BadSignature;
+        const c = sig.*[0];
+        sig.* = sig.*[1..];
+        switch (c) {
+            's', 'o' => _ = try self.readStringLike(),
+            'g' => _ = try self.readSignature(),
+            'v' => {
+                var inner = try self.readSignature();
+                try self.skipType(&inner, depth + 1);
+            },
+            'a' => {
+                const len = try self.readU32();
+                if (sig.len == 0) return error.BadSignature;
+                try self.alignTo(alignmentOf(sig.*[0]));
+                try self.advance(len);
+                try passType(sig, depth + 1);
+            },
+            '(', '{' => {
+                try self.alignTo(8);
+                const close: u8 = if (c == '(') ')' else '}';
+                while (sig.len > 0 and sig.*[0] != close) try self.skipType(sig, depth + 1);
+                if (sig.len == 0) return error.BadSignature;
+                sig.* = sig.*[1..];
+            },
+            'y' => try self.advance(1),
+            'n', 'q' => {
+                try self.alignTo(2);
+                try self.advance(2);
+            },
+            'b', 'i', 'u', 'h' => _ = try self.readU32(),
+            'x', 't', 'd' => _ = try self.readU64(),
+            else => return error.BadSignature,
+        }
+    }
+
+    /// Moves `sig` past one complete type without touching the data.
+    fn passType(sig: *[]const u8, depth: u8) !void {
+        if (depth > 64 or sig.len == 0) return error.BadSignature;
+        const c = sig.*[0];
+        sig.* = sig.*[1..];
+        switch (c) {
+            'a' => try passType(sig, depth + 1),
+            '(', '{' => {
+                const close: u8 = if (c == '(') ')' else '}';
+                while (sig.len > 0 and sig.*[0] != close) try passType(sig, depth + 1);
+                if (sig.len == 0) return error.BadSignature;
+                sig.* = sig.*[1..];
+            },
+            else => {},
+        }
     }
 
     /// STRING/OBJECT_PATH wire format: u32 length, bytes, trailing NUL.
