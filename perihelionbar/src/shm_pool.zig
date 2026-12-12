@@ -461,7 +461,12 @@ pub const LastFrame = struct {
 /// change still reaches the screen once the output is back, at most once per
 /// WATCHDOG_MS while dirty and never as a loop.
 pub const FramePacer = struct {
-    pub const WATCHDOG_MS: i64 = 2000;
+    /// No callback this long after a commit: nobody sees the surface (the
+    /// session is locked, the output off, a fullscreen window above it).
+    pub const UNSEEN_MS: i64 = 2000;
+    /// The callback normally comes as soon as the surface is visible again.
+    /// Should it ever get lost, the pending change is drawn after this long.
+    pub const WATCHDOG_MS: i64 = 30_000;
 
     pending: bool = false,
     dirty: bool = false,
@@ -486,6 +491,10 @@ pub const FramePacer = struct {
     pub fn done(self: *FramePacer) bool {
         self.pending = false;
         return self.dirty;
+    }
+
+    pub fn unseen(self: *const FramePacer, now_ms: i64) bool {
+        return self.pending and now_ms - self.since_ms >= UNSEEN_MS;
     }
 
     pub fn stuck(self: *const FramePacer, now_ms: i64) bool {
@@ -541,9 +550,8 @@ pub const AnimClock = struct {
     armed: bool = false,
     settimes: u32 = 0, // for tests: how often the timer was really changed
 
-    /// True when this call started the timer.
-    pub fn sync(self: *AnimClock, want: bool) bool {
-        if (want == self.armed) return false;
+    pub fn sync(self: *AnimClock, want: bool) void {
+        if (want == self.armed) return;
         const ns: isize = @intCast(@mod(self.interval_ms, 1000) * std.time.ns_per_ms);
         const s: isize = @intCast(@divTrunc(self.interval_ms, 1000));
         const on = std.os.linux.timespec{ .sec = s, .nsec = ns };
@@ -555,13 +563,6 @@ pub const AnimClock = struct {
         _ = std.os.linux.timerfd_settime(self.fd, .{}, &spec, null);
         self.armed = want;
         self.settimes += 1;
-        return want;
-    }
-
-    /// Stops a timer that was created running.
-    pub fn stop(self: *AnimClock) void {
-        self.armed = true;
-        _ = self.sync(false);
     }
 };
 
@@ -912,6 +913,17 @@ test "pacer: a callback that never comes is given up after the watchdog only whi
     try tt.expect(p.stuck(1000 + FramePacer.WATCHDOG_MS));
 }
 
+test "pacer: unseen while a committed frame's callback is overdue" {
+    var p = FramePacer{};
+    try tt.expect(!p.unseen(99_999)); // nothing sent: can't tell
+    _ = p.request();
+    p.drew(true, 1000);
+    try tt.expect(!p.unseen(1000 + FramePacer.UNSEEN_MS - 1));
+    try tt.expect(p.unseen(1000 + FramePacer.UNSEEN_MS));
+    _ = p.done();
+    try tt.expect(!p.unseen(99_999));
+}
+
 test "anim clock ticks only while wanted" {
     const linux = std.os.linux;
     const rc = linux.timerfd_create(.MONOTONIC, .{ .CLOEXEC = true, .NONBLOCK = true });
@@ -919,17 +931,17 @@ test "anim clock ticks only while wanted" {
     const fd: posix.fd_t = @intCast(rc);
     defer _ = posix.system.close(fd);
     var clock = AnimClock{ .fd = fd, .interval_ms = 5 };
-    try tt.expect(!clock.sync(false)); // already off: no syscall
+    clock.sync(false); // already off: no syscall
     try tt.expectEqual(@as(u32, 0), clock.settimes);
-    try tt.expect(clock.sync(true));
-    try tt.expect(!clock.sync(true));
+    clock.sync(true);
+    clock.sync(true);
     try tt.expectEqual(@as(u32, 1), clock.settimes);
     var pfd = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
     try tt.expectEqual(@as(usize, 1), try posix.poll(&pfd, 200));
     var n: u64 = 0;
     _ = try posix.read(fd, std.mem.asBytes(&n));
     try tt.expect(n >= 1);
-    try tt.expect(!clock.sync(false));
+    clock.sync(false);
     try tt.expectEqual(@as(u32, 2), clock.settimes);
     _ = posix.read(fd, std.mem.asBytes(&n)) catch {}; // drain a tick that raced the stop
     pfd[0].revents = 0;

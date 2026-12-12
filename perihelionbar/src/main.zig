@@ -6844,8 +6844,6 @@ fn realMain() !void {
     defer if (weather.cmd.pending_fd >= 0) {
         _ = posix.system.close(weather.cmd.pending_fd);
     };
-    const pacman_timer_fd = try createIntervalTimer(PACMAN_REFRESH_SECONDS);
-    defer _ = posix.system.close(pacman_timer_fd);
     defer if (pacman_updates.pending_fd >= 0) {
         _ = posix.system.close(pacman_updates.pending_fd);
     };
@@ -6934,28 +6932,23 @@ fn realMain() !void {
     const netspeed_interval: i64 = network_entry_interval orelse NET_SPEED_REFRESH_SECONDS;
     const netssid_interval: i64 = network_entry_interval orelse NET_SSID_REFRESH_SECONDS;
 
-    const sysstats_timer_fd = try createIntervalTimer(sysstats_interval);
-    defer _ = posix.system.close(sysstats_timer_fd);
-    const battery_timer_fd = try createIntervalTimer(battery_interval);
-    defer _ = posix.system.close(battery_timer_fd);
-    const disk_timer_fd = try createIntervalTimer(disk_interval);
-    defer _ = posix.system.close(disk_timer_fd);
-    const netspeed_timer_fd = try createIntervalTimer(netspeed_interval);
-    defer _ = posix.system.close(netspeed_timer_fd);
-    const netssid_timer_fd = try createIntervalTimer(netssid_interval);
-    defer _ = posix.system.close(netssid_timer_fd);
-    // Runs only while the module shows the name (synced before every poll,
-    // so a settings change starts or stops it).
-    var netssid_clock = shm_pool.AnimClock{ .fd = netssid_timer_fd, .interval_ms = netssid_interval * 1000 };
-    netssid_clock.stop();
+    // Sampled on the main tick, and only while the bar shows them.
+    var sysstats_due = Sampler{ .every = sysstats_interval };
+    var battery_due = Sampler{ .every = battery_interval };
+    var disk_due = Sampler{ .every = disk_interval };
+    var netspeed_due = Sampler{ .every = netspeed_interval };
+    var netssid_due = Sampler{ .every = netssid_interval };
     defer if (net_ssid.pending_fd >= 0) {
         _ = posix.system.close(net_ssid.pending_fd);
     };
 
     findBattery();
-    sampleSysStats(); // first sample has no delta yet (cpu_pct stays 0 until the next tick); temps discover their sensors on the first tick
-    sampleDisk();
-    sampleNetSpeed();
+    // First samples now, so the first frame has them (rates need two).
+    if (sysstats_due.now(sysStatsShown(), 0)) sampleSysStats();
+    if (battery_due.now(batteryShown(), 0)) sampleBattery();
+    if (disk_due.now(rightShown(.disk), 0)) sampleDisk();
+    if (netspeed_due.now(netSpeedShown(), 0)) sampleNetSpeed();
+    if (netssid_due.now(ssidShown(), 0)) startNetSsidFetch(&net_ssid);
 
     initCustomScripts();
     var custom_script_timer_fds: [MAX_CUSTOM_SCRIPTS]posix.fd_t = @as([MAX_CUSTOM_SCRIPTS]posix.fd_t, @splat(-1));
@@ -6991,7 +6984,7 @@ fn realMain() !void {
         .{ .fd = comp_event_fd, .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the wttr.in refresh timer; slot kept so indices don't shift
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // weather.pending_fd, refreshed below
-        .{ .fd = pacman_timer_fd, .events = posix.POLL.IN, .revents = 0 },
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the package-updates timer (no such module here); slot kept
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // pacman_updates.pending_fd
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // volume_timer_fd, only while no subscribe feed (volumePollFd)
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // volume.pending_fd
@@ -7001,11 +6994,11 @@ fn realMain() !void {
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // tray.pollFd(), refreshed below
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the tray refresh timer; slot kept so indices don't shift
         .{ .fd = sigusr1_fd, .events = posix.POLL.IN, .revents = 0 }, // [14]
-        .{ .fd = sysstats_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [15]
-        .{ .fd = battery_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [16]
-        .{ .fd = disk_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [17]
-        .{ .fd = netspeed_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [18]
-        .{ .fd = netssid_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [19]
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [15] was the sysstats timer; slot kept
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [16] was the battery timer; slot kept
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [17] was the disk timer; slot kept
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [18] was the netspeed timer; slot kept
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [19] was the netssid timer; slot kept
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [20] net_ssid.pending_fd, refreshed below
         .{ .fd = custom_script_timer_fds[0], .events = posix.POLL.IN, .revents = 0 }, // [21]
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [22] custom_scripts[0].pending_fd, refreshed below
@@ -7029,7 +7022,7 @@ fn realMain() !void {
         if (MAX_CUSTOM_SCRIPTS != 4) @compileError("poll_fds' custom-script slots [21..28] are hand-unrolled for MAX_CUSTOM_SCRIPTS == 4; update both if that changes");
     }
 
-    var second_count: i64 = 0;
+    var second_count: i64 = 0; // ticks: a second each, HIDDEN_TICK_S while unseen
     var tag_stream: WatchStream = .{};
     var focus_stream: WatchStream = .{};
     var focus_id: ?i32 = null;
@@ -7057,8 +7050,15 @@ fn realMain() !void {
         poll_fds[34].fd = g_cc_proc.fd;
         poll_fds[35].fd = g_bri_proc.fd;
 
-        _ = anim_clock.sync(animTickWanted(bars[0..bar_count]));
-        if (netssid_clock.sync(ssidShown())) startNetSsidFetch(&net_ssid);
+        anim_clock.sync(animTickWanted(bars[0..bar_count]));
+        // Locked, screen off, or behind a fullscreen window: everything that
+        // is polled for the eye slows down. The first frame callback after
+        // that ends it with a tick (and a redraw) at once.
+        if (allUnseen(bars[0..bar_count]) != bars_unseen) {
+            bars_unseen = !bars_unseen;
+            setTick(timer_fd, if (bars_unseen) HIDDEN_TICK_S else 1, !bars_unseen);
+            _ = cavaUpdate(second_count); // no equalizer for nobody
+        }
         _ = try posix.poll(&poll_fds, -1);
 
         if (poll_fds[32].revents & (posix.POLL.PRI | posix.POLL.ERR) != 0) {
@@ -7125,6 +7125,11 @@ fn realMain() !void {
                 vol_sub_dead_since = 0;
             }
             tray.tick(monoNowMs());
+            if (sysstats_due.now(sysStatsShown(), second_count)) sampleSysStats();
+            if (battery_due.now(batteryShown(), second_count)) sampleBattery();
+            if (disk_due.now(rightShown(.disk), second_count)) sampleDisk();
+            if (netspeed_due.now(netSpeedShown(), second_count)) sampleNetSpeed();
+            if (netssid_due.now(ssidShown(), second_count)) startNetSsidFetch(&net_ssid);
             // A playing track's position moves on every 2 s: smooth enough
             // for a thin line. (The drawAllBars below shows it.)
             if (@rem(second_count, 2) == 0) _ = mpris.tick(monoNowMs());
@@ -7184,10 +7189,6 @@ fn realMain() !void {
                 // Not reaped here — see the once-a-second tick above.
                 drawAllBars(bars[0..bar_count]);
             }
-        }
-        if (poll_fds[5].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(pacman_timer_fd, std.mem.asBytes(&expirations)) catch {};
         }
         if (poll_fds[6].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) {
             if (pacman_updates.onReadable()) {
@@ -7478,35 +7479,6 @@ fn realMain() !void {
                 logging.warn("config: reload failed, keeping previous config", .{});
             }
         }
-        if (poll_fds[15].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(sysstats_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            sampleSysStats();
-            drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[16].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(battery_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            sampleBattery();
-            drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[17].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(disk_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            sampleDisk();
-            drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[18].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(netspeed_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            sampleNetSpeed();
-            drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[19].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(netssid_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            startNetSsidFetch(&net_ssid);
-        }
         if (poll_fds[20].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) {
             if (net_ssid.onReadable()) {
                 _ = posix.system.close(net_ssid.pending_fd);
@@ -7576,6 +7548,27 @@ fn createMsIntervalTimer(ms: i64) !posix.fd_t {
     if (std.c.timerfd_settime(fd, 0, &spec, null) != 0) return error.TimerSetFailed;
 
     return fd;
+}
+
+const HIDDEN_TICK_S: i64 = 10;
+var bars_unseen: bool = false;
+
+/// Sets the main tick's period; `at_once` makes the next one due right away.
+fn setTick(fd: posix.fd_t, seconds: i64, at_once: bool) void {
+    const period = std.os.linux.timespec{ .sec = @intCast(seconds), .nsec = 0 };
+    const spec = std.os.linux.itimerspec{
+        .it_interval = period,
+        .it_value = if (at_once) .{ .sec = 0, .nsec = 1 } else period,
+    };
+    _ = std.c.timerfd_settime(fd, 0, &spec, null);
+}
+
+/// Whether nobody can see any of the bars: the compositor has withheld the
+/// frame callback for a frame it got a while ago.
+fn allUnseen(bars: []const Bar) bool {
+    const now_ms = monoNowMs();
+    for (bars) |*b| if (!b.pacer.unseen(now_ms)) return false;
+    return bars.len > 0;
 }
 
 /// Reaps any finished detached children (weather's `curl` fetches; the
@@ -7912,7 +7905,7 @@ fn cavaIdleStop() bool {
 /// its own is restarted no sooner than CAVA_RESPAWN_SECONDS later. Returns
 /// whether the bar needs a redraw.
 fn cavaUpdate(now_tick: i64) bool {
-    if (!cavaShouldRun(cavaWanted(), now_tick, cava_last_playing_tick)) {
+    if (!cavaShouldRun(cavaWanted() and !bars_unseen, now_tick, cava_last_playing_tick)) {
         if (cava_state.pending_fd >= 0 or cava_state.has_data) return cavaIdleStop();
         return false;
     }
@@ -8126,6 +8119,31 @@ fn ssidShown() bool {
     if (!rightShown(.network)) return false;
     return std.mem.eql(u8, findRightEntry(.network).?.mode orelse "speed", "ssid");
 }
+
+fn netSpeedShown() bool {
+    return rightShown(.network) and !ssidShown();
+}
+
+fn batteryShown() bool {
+    return battery_state.found and rightShown(.battery);
+}
+
+fn sysStatsShown() bool {
+    return rightShown(.cpu) or rightShown(.ram) or rightShown(.cpu_temp);
+}
+
+/// When a module's data is read again: every `every` ticks while it is
+/// shown, and at once when a settings change starts showing it.
+const Sampler = struct {
+    every: i64,
+    shown: bool = false,
+
+    fn now(self: *Sampler, shown: bool, tick: i64) bool {
+        const first = shown and !self.shown;
+        self.shown = shown;
+        return first or (shown and @rem(tick, @max(1, self.every)) == 0);
+    }
+};
 
 /// Reads up to buf.len bytes of a small /proc or /sys pseudo-file directly
 /// into a caller-supplied fixed buffer — no allocation, for the tiny
@@ -8520,7 +8538,6 @@ fn startCustomScriptFetch(cmd: *PolledCommand, command: []const u8) void {
     cmd.startFetch("/bin/sh", &argv);
 }
 
-const PACMAN_REFRESH_SECONDS: i64 = 3600; // matches custom/pacman's "interval": 3600
 const VOLUME_REFRESH_SECONDS: i64 = 5; // wireplumber has no interval (event-driven); polled here instead
 const SCROLL_INTERVAL_MS: i64 = 60; // drawer fade + hover/morph animation tick
 const DRAWER_ANIM_STEP: f32 = 0.25; // fraction of the fade per SCROLL_INTERVAL_MS tick (~240ms full fade)
@@ -8557,7 +8574,7 @@ const BarWeather = struct {
 
     /// Starts the request weather.zig asks for, if one is due.
     fn pump(self: *BarWeather) void {
-        if (self.cmd.pending_fd >= 0) return;
+        if (self.cmd.pending_fd >= 0 or !rightShown(.weather)) return;
         const now = monoNowMs();
         const url = self.svc.poll(now) orelse return;
         self.len = 0;
@@ -13257,7 +13274,10 @@ fn barMovesOnItsOwn(b: *const Bar) bool {
 /// that moves on its own. Read-only; with every bar false (and nothing
 /// global pending) the tick stops and an idle bar wakes for nothing.
 fn barAnimating(b: *const Bar) bool {
-    if (b.autohide_grace > 0 or b.mode_morph_active or b.popup != null) return true;
+    const unseen = b.pacer.unseen(monoNowMs());
+    if (b.autohide_grace > 0 or b.mode_morph_active) return true;
+    // An OSD times out on this tick; a panel only moves for someone looking.
+    if (b.popup) |pm| if (isOsd(pm.kind) or !unseen) return true;
     const drawer_target: f32 = if (b.drawer_expanded) 1.0 else 0.0;
     if (b.drawer_anim != drawer_target) return true;
     var hi: usize = 0;
@@ -13265,7 +13285,7 @@ fn barAnimating(b: *const Bar) bool {
         const target: f32 = if (b.click_regions.hovered == hi) 1.0 else 0.0;
         if (b.click_regions.hover[hi] != target) return true;
     }
-    return barMovesOnItsOwn(b);
+    return !unseen and barMovesOnItsOwn(b);
 }
 
 fn animTickWanted(bars_slice: []const Bar) bool {

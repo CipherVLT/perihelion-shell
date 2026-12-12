@@ -20,6 +20,10 @@ Scenarios (the bar unless noted):
            (dock-changes) is drawn promptly, also in the middle of title churn
   Prefix with dock- for the dock, e.g. dock-titles.
   ssid     the network module shows the Wi-Fi name (nmcli is needed then)
+  covered  a fullscreen window covers the bar
+  off      the screen is switched off
+  locked   the session is locked (needs LOCK_BIN=perihelion-lockscreen)
+           covered and off then also check that the bar is right again at once
   shell    perihelion-shell with its default desktop cards (BINARY is the shell)
 
 Prints wakeups/s per thread (voluntary context switches), surface commits/s,
@@ -107,6 +111,20 @@ class FakeMango:
 
 def fake_apps(kind):
     """Runs as its own process on the private bus: a tray app or a player."""
+    import gi
+    if kind == "cover":
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+        app = Gtk.Application(application_id="org.idletest.cover")
+
+        def activate(a):
+            w = Gtk.ApplicationWindow(application=a)
+            w.fullscreen()
+            w.present()
+            print("registered", flush=True)
+        app.connect("activate", activate)
+        app.run([])
+        return
     from gi.repository import Gio, GLib
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     if kind == "tray":
@@ -252,8 +270,12 @@ class Bench:
         self.kids.append(p)
         return p
 
+    def tool(self, *argv):
+        subprocess.run(argv, env={**self.env, "WAYLAND_DISPLAY": "wayland-0"}, check=True)
+
     def app(self, kind):
-        p = self.start([sys.executable, os.path.abspath(__file__), "--fake-app", kind], "app")
+        p = self.start([sys.executable, os.path.abspath(__file__), "--fake-app", kind], "app",
+                       WAYLAND_DISPLAY="wayland-0", GSK_RENDERER="cairo", GDK_BACKEND="wayland")
         for _ in range(100):
             if "registered" in self.log("app"):
                 return p
@@ -418,6 +440,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=20)
     ap.add_argument("--settle", type=float, default=6)
     ap.add_argument("--screenshot", help="PNG of the headless screen at the end (needs grim)")
+    ap.add_argument("--after", help="PNG after covered/off ended (tag 4 must be active)")
     for k in ("wakeups", "commits", "commands"):
         ap.add_argument(f"--max-{k}", type=float)
     a = ap.parse_args()
@@ -444,10 +467,29 @@ def main():
             def action(n):
                 b.audio_event(f"Event 'new' on client #{n}\nEvent 'remove' on client #{n}")
             every = 1
+        show_again = None
+        if sc == "covered":
+            cover = b.app("cover")
+            show_again = cover.terminate
+        elif sc == "off":
+            b.tool("wlr-randr", "--output", "HEADLESS-1", "--off")
+            show_again = lambda: b.tool("wlr-randr", "--output", "HEADLESS-1", "--on")
+        elif sc == "locked":
+            b.start([os.path.abspath(os.environ["LOCK_BIN"])], "lock", WAYLAND_DISPLAY="wayland-0")
         time.sleep(a.settle)
         r = measure(b, a.seconds, every, action)
         if a.screenshot:
-            subprocess.run(["grim", a.screenshot], env={**b.env, "WAYLAND_DISPLAY": "wayland-0"}, check=True)
+            b.tool("grim", a.screenshot)
+        if show_again:
+            b.mango.tag = 4  # changed while hidden: must show when it's back
+            b.mango.announce()
+            time.sleep(1)
+            c0 = b.commits()
+            show_again()
+            time.sleep(1.5)
+            print(f"  shown again: {b.commits() - c0} commits in 1.5 s")
+            if a.after:
+                b.tool("grim", a.after)
         show(a.scenario, r)
         for k in ("wakeups", "commits", "commands"):
             top = getattr(a, f"max_{k}")
