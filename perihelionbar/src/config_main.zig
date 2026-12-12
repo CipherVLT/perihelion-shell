@@ -32,6 +32,7 @@ const hypr = @import("hyprland.zig");
 const hypr_pages = @import("hypr_pages.zig");
 const mango_pages = @import("mango_pages.zig");
 const network_page = @import("network_page.zig");
+const sound_page = @import("sound_page.zig");
 const subproc = @import("subproc.zig");
 const volume = @import("volume.zig");
 const desk = @import("desk_theme.zig");
@@ -336,7 +337,13 @@ const JsonConfig = struct {
     dock: JsonDock = .{},
     bar: JsonBar = .{},
     updates: JsonUpdates = .{},
+    sound: JsonSound = .{},
 };
+
+/// Settings > System > Sound (config.json "sound"): whether its volume
+/// sliders go past 100% (to 150%).
+const JsonSound = struct { allow_over_amplification: bool = false };
+var live_sound_over_amp: bool = false;
 
 /// Settings > System > Updates (config.json "updates"): automatic checks,
 /// every `interval_hours` (1-168), done by the perihelion-update-check timer
@@ -1206,6 +1213,7 @@ fn loadConfigFromDisk() void {
     live_dock_enabled = parsed.dock.enabled;
     live_updates_auto = parsed.updates.auto_check;
     live_updates_interval = updater_core.clampInterval(parsed.updates.interval_hours);
+    live_sound_over_amp = parsed.sound.allow_over_amplification;
     live_bar_enabled = parsed.bar.enabled;
     live_brightness_osd = parsed.bar.brightness_osd;
     live_bar_mode = "taskbar"; // Bar Mode is retired
@@ -1494,6 +1502,9 @@ fn buildConfigJson() ![]u8 {
     try list.appendSlice(gpa, ",\"interval_hours\":");
     try appendJsonInt(&list, u32, live_updates_interval);
     try list.append(gpa, '}');
+    try list.appendSlice(gpa, ",\"sound\":{\"allow_over_amplification\":");
+    try list.appendSlice(gpa, if (live_sound_over_amp) "true" else "false");
+    try list.append(gpa, '}');
     try list.append(gpa, '}');
 
     return list.toOwnedSlice(gpa);
@@ -1662,16 +1673,28 @@ fn moveLauncherCli(from_s: []const u8, to_s: []const u8) u8 {
 }
 
 fn saveAndSignal() void {
+    if (saveConfig()) signalBar();
+}
+
+/// Writes config.json; false (logged) when it could not.
+fn saveConfig() bool {
     const bytes = buildConfigJson() catch |err| {
         logging.err("config: failed to build config.json: {}", .{err});
-        return;
+        return false;
     };
     defer gpa.free(bytes);
     if (!writeFileAll(config_json_path, bytes)) {
         logging.err("config: failed to write {s}", .{config_json_path});
-        return;
+        return false;
     }
-    signalBar();
+    return true;
+}
+
+/// Settings > Sound's "Allow volume above 100%": only Settings reads it,
+/// so the bar is not told.
+fn onSoundOverAmp(on: bool) void {
+    live_sound_over_amp = on;
+    _ = saveConfig();
 }
 
 // ---------------------------------------------------------------------
@@ -6718,10 +6741,11 @@ const BAR_COUNT = PAGE_NAMES.len;
 // "Hyprland"|"Mango" / "System") are inserted between the groups at build
 // time.
 const SEC_MAX = @max(hypr_pages.pages.names.len, mango_pages.pages.names.len);
-const SB_MAX = BAR_COUNT + SEC_MAX + 4;
+const SB_MAX = BAR_COUNT + SEC_MAX + 5;
 var g_sb_n: usize = 0; // rows in use
 var g_sec_n: usize = 0; // compositor pages
 var g_net_idx: usize = 0; // System deck: Network,
+var g_snd_idx: usize = 0; // Sound,
 var g_boot_idx: usize = 0; // Boot,
 var g_ly_idx: usize = 0; // Login,
 var g_upd_idx: usize = 0; // Updates
@@ -6754,13 +6778,15 @@ fn setupSidebarNames() void {
     g_sec_n = at - BAR_COUNT;
     g_net_idx = at;
     setSidebarEntry(at, "Network", "network-wireless-symbolic");
-    g_boot_idx = at + 1;
-    setSidebarEntry(at + 1, "Boot", "system-reboot-symbolic");
-    g_upd_idx = at + 2;
-    setSidebarEntry(at + 2, "Updates", "software-update-available-symbolic");
-    g_ly_idx = at + 3;
-    setSidebarEntry(at + 3, "Login", "system-switch-user-symbolic");
-    g_sb_n = at + 4;
+    g_snd_idx = at + 1;
+    setSidebarEntry(at + 1, "Sound", "audio-volume-high-symbolic");
+    g_boot_idx = at + 2;
+    setSidebarEntry(at + 2, "Boot", "system-reboot-symbolic");
+    g_upd_idx = at + 3;
+    setSidebarEntry(at + 3, "Updates", "software-update-available-symbolic");
+    g_ly_idx = at + 4;
+    setSidebarEntry(at + 4, "Login", "system-switch-user-symbolic");
+    g_sb_n = at + 5;
 }
 
 var g_sidebar_rows: [SB_MAX]*gtk.GtkListBoxRow = undefined;
@@ -7149,6 +7175,11 @@ fn buildWindow(app: *anyopaque) *gtk.AdwApplicationWindow {
     }
     network_page.parent_window = @ptrCast(window);
     page_widgets[g_net_idx] = network_page.build();
+    // Sound fills itself in, and starts asking PipeWire, when first shown.
+    sound_page.parent_window = @ptrCast(window);
+    sound_page.over_amp = live_sound_over_amp;
+    sound_page.on_over_amp = onSoundOverAmp;
+    page_widgets[g_snd_idx] = sound_page.build();
     updates_page.on_settings = onUpdatesSettings;
     updates_page.on_restart = restartEverything;
     page_widgets[g_upd_idx] = updates_page.build(live_updates_auto, live_updates_interval);
@@ -7212,6 +7243,13 @@ fn buildWindow(app: *anyopaque) *gtk.AdwApplicationWindow {
     var start_row: usize = 0;
     for (g_sb_names[0..g_sb_n], 0..) |name, i| {
         if (g_start_page.len > 0 and std.ascii.eqlIgnoreCase(name, g_start_page)) start_row = i;
+        // "Sound/Engine": the Sound page, on its Engine tab.
+        if (i == g_snd_idx and g_start_page.len > name.len and g_start_page[name.len] == '/' and
+            std.ascii.eqlIgnoreCase(name, g_start_page[0..name.len]))
+        {
+            start_row = i;
+            sound_page.start_tab = g_start_page[name.len + 1 ..];
+        }
     }
     gtk.gtk_list_box_select_row(sidebar_list, g_sidebar_rows[start_row]);
 

@@ -1,0 +1,7 @@
+  Object: size 80, type Spa:Pod:Object:Param:ProcessLatency (262156), id Spa:Enum:ParamId:ProcessLatency (16)
+    Prop: key Spa:Pod:Object:Param:ProcessLatency:quantum (1), flags 00000000
+      Float 0.000000
+    Prop: key Spa:Pod:Object:Param:ProcessLatency:rate (2), flags 00000000
+      Int 256
+    Prop: key Spa:Pod:Object:Param:ProcessLatency:ns (3), flags 00000000
+      Long 0

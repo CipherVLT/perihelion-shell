@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stand-in: only `systemctl --user restart ...` from the Engine tab.
+# shellcheck source=tests/fixtures/audio/fake/common.sh
+. "$(dirname "$0")/common.sh"
+[ "$1" = --user ] && [ "$2" = restart ] || { echo "fake systemctl: unexpected: $*" >&2; exit 1; }

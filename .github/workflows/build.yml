@@ -108,6 +108,9 @@ jobs:
       - name: Unit-test the shared volume maths (pactl lines, poll text, slider value <-> x)
         working-directory: perihelionbar
         run: /opt/zig/zig build test-volume
+      - name: Unit-test Settings > Sound's parsers (pactl JSON, pw-metadata, pw-top, pw-cli, bluetoothctl; real fixtures)
+        working-directory: perihelionbar
+        run: /opt/zig/zig build test-audio
       - name: "Check the Mango config: Super+I Glance, Super+L lock, the session starter (or the older autostart lines)"
         working-directory: perihelionbar
         run: /opt/zig/zig build test-mango-config

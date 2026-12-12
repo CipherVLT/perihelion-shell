@@ -1,0 +1,194 @@
+[
+ {
+  "index": 1187,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "1186",
+  "sink": 895,
+  "sample_specification": "float32le 2ch 44100Hz",
+  "channel_map": "front-left,front-right",
+  "format": "pcm, format.sample_format = \"\\\"float32le\\\"\"  format.rate = \"44100\"  format.channels = \"2\"  format.channel_map = \"\\\"front-left,front-right\\\"\"",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "buffer_latency_usec": 0.0,
+  "sink_latency_usec": 0.0,
+  "resample_method": "PipeWire",
+  "properties": {
+   "media.type": "Audio",
+   "media.category": "Playback",
+   "application.name": "Star Rail",
+   "node.name": "Star Rail",
+   "device.description": "Star Rail",
+   "node.latency": "441/44100",
+   "media.name": "audio stream #1",
+   "stream.is-live": "true",
+   "node.want-driver": "true",
+   "node.autoconnect": "true",
+   "node.loop.class": "main",
+   "node.async": "true",
+   "media.class": "Stream/Output/Audio",
+   "port.group": "stream.0",
+   "adapt.follower.spa-node": "",
+   "object.register": "false",
+   "factory.id": "9",
+   "clock.quantum-limit": "8192",
+   "node.loop.name": "winepipewire",
+   "library.name": "audioconvert/libspa-audioconvert",
+   "client.id": "77",
+   "object.id": "78",
+   "node.driver-id": "60",
+   "module-stream-restore.id": "sink-input-by-application-name:Star Rail"
+  }
+ },
+ {
+  "index": 1259,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "1186",
+  "sink": 895,
+  "sample_specification": "float32le 8ch 48000Hz",
+  "channel_map": "front-left,front-right,front-center,lfe,rear-left,rear-right,side-left,side-right",
+  "format": "pcm, format.sample_format = \"\\\"float32le\\\"\"  format.rate = \"48000\"  format.channels = \"8\"  format.channel_map = \"\\\"front-left,front-right,front-center,lfe,rear-left,rear-right,side-left,side-right\\\"\"",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-center": {
+    "value": 0,
+    "value_percent": "0%",
+    "db": "-inf dB"
+   },
+   "lfe": {
+    "value": 0,
+    "value_percent": "0%",
+    "db": "-inf dB"
+   },
+   "rear-left": {
+    "value": 0,
+    "value_percent": "0%",
+    "db": "-inf dB"
+   },
+   "rear-right": {
+    "value": 0,
+    "value_percent": "0%",
+    "db": "-inf dB"
+   },
+   "side-left": {
+    "value": 0,
+    "value_percent": "0%",
+    "db": "-inf dB"
+   },
+   "side-right": {
+    "value": 0,
+    "value_percent": "0%",
+    "db": "-inf dB"
+   }
+  },
+  "balance": 0.0,
+  "buffer_latency_usec": 0.0,
+  "sink_latency_usec": 0.0,
+  "resample_method": "PipeWire",
+  "properties": {
+   "media.type": "Audio",
+   "media.category": "Playback",
+   "application.name": "Star Rail",
+   "node.name": "Star Rail",
+   "device.description": "Star Rail",
+   "node.latency": "480/48000",
+   "media.name": "audio stream #3",
+   "stream.is-live": "true",
+   "node.want-driver": "true",
+   "node.autoconnect": "true",
+   "node.loop.class": "main",
+   "node.async": "true",
+   "media.class": "Stream/Output/Audio",
+   "port.group": "stream.0",
+   "adapt.follower.spa-node": "",
+   "object.register": "false",
+   "factory.id": "9",
+   "clock.quantum-limit": "8192",
+   "node.loop.name": "winepipewire",
+   "library.name": "audioconvert/libspa-audioconvert",
+   "client.id": "77",
+   "object.id": "72",
+   "node.driver-id": "60",
+   "module-stream-restore.id": "sink-input-by-application-name:Star Rail"
+  }
+ },
+ {
+  "index": 1260,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "1186",
+  "sink": 895,
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "format": "pcm, format.sample_format = \"\\\"float32le\\\"\"  format.rate = \"48000\"  format.channels = \"2\"  format.channel_map = \"\\\"front-left,front-right\\\"\"",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "buffer_latency_usec": 0.0,
+  "sink_latency_usec": 0.0,
+  "resample_method": "PipeWire",
+  "properties": {
+   "media.type": "Audio",
+   "media.category": "Playback",
+   "application.name": "Star Rail",
+   "node.name": "Star Rail",
+   "device.description": "Star Rail",
+   "node.latency": "480/48000",
+   "media.name": "audio stream #4",
+   "stream.is-live": "true",
+   "node.want-driver": "true",
+   "node.autoconnect": "true",
+   "node.loop.class": "main",
+   "node.async": "true",
+   "media.class": "Stream/Output/Audio",
+   "port.group": "stream.0",
+   "adapt.follower.spa-node": "",
+   "object.register": "false",
+   "factory.id": "9",
+   "clock.quantum-limit": "8192",
+   "node.loop.name": "winepipewire",
+   "library.name": "audioconvert/libspa-audioconvert",
+   "client.id": "77",
+   "object.id": "74",
+   "node.driver-id": "60",
+   "module-stream-restore.id": "sink-input-by-application-name:Star Rail"
+  }
+ }
+]

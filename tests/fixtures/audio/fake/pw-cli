@@ -1,0 +1,8 @@
+#!/bin/sh
+# shellcheck source=tests/fixtures/audio/fake/common.sh
+. "$(dirname "$0")/common.sh"
+case "$1" in
+e) cat "$fx/process-latency-synthetic.txt" ;;
+s) ;;
+*) echo "fake pw-cli: unexpected: $*" >&2; exit 1 ;;
+esac

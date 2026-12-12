@@ -1,0 +1,92 @@
+[
+ {
+  "index": 52,
+  "name": "alsa_card.usb-Yamaha_Corporation_Steinberg_UR-RT2-00",
+  "driver": "alsa",
+  "owner_module": null,
+  "properties": {
+   "device.api": "alsa",
+   "device.description": "Steinberg UR-RT2",
+   "device.name": "alsa_card.usb-Yamaha_Corporation_Steinberg_UR-RT2-00",
+   "device.bus": "usb"
+  },
+  "profiles": {
+   "off": {
+    "description": "Off",
+    "sinks": 0,
+    "sources": 0,
+    "priority": 0,
+    "available": true
+   },
+   "output:analog-stereo+input:analog-stereo": {
+    "description": "Analog Stereo Duplex",
+    "sinks": 1,
+    "sources": 1,
+    "priority": 6565,
+    "available": true
+   },
+   "pro-audio": {
+    "description": "Pro Audio",
+    "sinks": 1,
+    "sources": 1,
+    "priority": 1,
+    "available": true
+   },
+   "input:mono-fallback": {
+    "description": "Mono Input",
+    "sinks": 0,
+    "sources": 1,
+    "priority": 1,
+    "available": false
+   }
+  },
+  "active_profile": "pro-audio",
+  "ports": {}
+ },
+ {
+  "index": 86,
+  "name": "bluez_card.00_11_22_33_44_55",
+  "driver": "module-bluez5-device.c",
+  "owner_module": null,
+  "properties": {
+   "device.api": "bluez5",
+   "device.description": "Nothing Headphone (1)",
+   "device.name": "bluez_card.00_11_22_33_44_55",
+   "api.bluez5.address": "00:11:22:33:44:55",
+   "device.icon_name": "audio-headphones-bluetooth",
+   "bluez5.profile": "a2dp-sink"
+  },
+  "profiles": {
+   "off": {
+    "description": "Off",
+    "sinks": 0,
+    "sources": 0,
+    "priority": 0,
+    "available": true
+   },
+   "a2dp-sink-aac": {
+    "description": "High Fidelity Playback (A2DP Sink, codec AAC)",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 256,
+    "available": true
+   },
+   "a2dp-sink-sbc": {
+    "description": "High Fidelity Playback (A2DP Sink, codec SBC)",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 256,
+    "available": true
+   },
+   "headset-head-unit": {
+    "description": "Headset Head Unit (HSP/HFP)",
+    "sinks": 1,
+    "sources": 1,
+    "priority": 1,
+    "available": true
+   }
+  },
+  "active_profile": "a2dp-sink-aac",
+  "ports": {}
+ }
+]

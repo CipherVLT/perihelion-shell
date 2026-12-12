@@ -1,0 +1,47 @@
+PipeWire 'pipewire-0' [1.6.12, user@host, cookie:0]
+ └─ Clients:
+        34. pipewire                            [1.6.12, user@host, pid:0]
+        37. WirePlumber                         [1.6.12, user@host, pid:0]
+        47. WirePlumber [client]                [1.6.12, user@host, pid:0]
+        69. wpctl                               [1.6.12, user@host, pid:0]
+        94. xdg-desktop-portal-wlr              [1.6.12, user@host, pid:0]
+        95. Brave input                         [1.6.12, user@host, pid:0]
+        96. xdg-desktop-portal                  [1.6.12, user@host, pid:0]
+        97. pactl                               [1.6.12, user@host, pid:0]
+       170. pipewire                            [1.6.12, user@host, pid:0]
+
+Audio
+ ├─ Devices:
+ │      49. Ryzen HD Audio Controller           [alsa]
+ │      50. GB203 High Definition Audio Controller [alsa]
+ │      89. Steinberg UR-RT2                    [alsa]
+ │  
+ ├─ Sinks:
+ │  *   71. Steinberg UR-RT2 Pro                [vol: 1.00]
+ │  
+ ├─ Sources:
+ │      80. Steinberg UR-RT2 Pro                [vol: 1.00]
+ │  
+ ├─ Filters:
+ │    - loopback-31647-29                                           
+ │  *   35. ur_rt2_mic                                                   [Audio/Source]
+ │      36. capture.ur_rt2_mic                                           [Stream/Input/Audio]
+ │  
+ └─ Streams:
+
+Video
+ ├─ Devices:
+ │      56. OBSBOT Clean                        [v4l2]
+ │  
+ ├─ Sinks:
+ │  
+ ├─ Sources:
+ │  
+ ├─ Filters:
+ │  
+ └─ Streams:
+
+Settings
+ └─ Default Configured Devices:
+         0. Audio/Sink    alsa_output.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-output-0
+         1. Audio/Source  ur_rt2_mic

@@ -1,0 +1,198 @@
+[
+ {
+  "index": 42,
+  "state": "SUSPENDED",
+  "name": "easyeffects_source",
+  "description": "Easy Effects Source",
+  "driver": "PipeWire",
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "node.name": "easyeffects_source",
+   "media.class": "Audio/Source/Virtual",
+   "factory.name": "support.null-audio-sink",
+   "node.virtual": "true",
+   "object.id": "42"
+  },
+  "ports": [],
+  "active_port": null,
+  "formats": [
+   "pcm"
+  ]
+ },
+ {
+  "index": 43,
+  "state": "SUSPENDED",
+  "name": "easyeffects_sink.monitor",
+  "description": "Monitor of Easy Effects Sink",
+  "driver": "PipeWire",
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "easyeffects_sink",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "node.name": "easyeffects_sink",
+   "media.class": "Audio/Sink",
+   "device.class": "monitor",
+   "object.id": "41"
+  },
+  "ports": [],
+  "active_port": null,
+  "formats": [
+   "pcm"
+  ]
+ },
+ {
+  "index": 35,
+  "state": "SUSPENDED",
+  "name": "ur_rt2_mic",
+  "description": "UR-RT2 Mic",
+  "driver": "PipeWire",
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "mono": {
+    "value": 45875,
+    "value_percent": "70%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "node.name": "ur_rt2_mic",
+   "media.class": "Audio/Source",
+   "node.virtual": "true",
+   "object.id": "35"
+  },
+  "ports": [],
+  "active_port": null,
+  "formats": [
+   "pcm"
+  ]
+ },
+ {
+  "index": 58,
+  "state": "SUSPENDED",
+  "name": "alsa_input.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-input-0",
+  "description": "Steinberg UR-RT2 Pro",
+  "driver": "PipeWire",
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "node.name": "alsa_input.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-input-0",
+   "media.class": "Audio/Source",
+   "device.api": "alsa",
+   "object.id": "58"
+  },
+  "ports": [],
+  "active_port": null,
+  "formats": [
+   "pcm"
+  ]
+ }
+]

@@ -1,0 +1,9 @@
+#!/bin/sh
+# shellcheck source=tests/fixtures/audio/fake/common.sh
+. "$(dirname "$0")/common.sh"
+case "$*" in
+"-m -n settings") exec sleep 3600 ;;
+"-n settings") cat "$fx/settings.txt" ;;
+"-n settings 0 "*) ;;
+*) echo "fake pw-metadata: unexpected: $*" >&2; exit 1 ;;
+esac

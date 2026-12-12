@@ -1,0 +1,398 @@
+[
+ {
+  "index": 900,
+  "name": "alsa_card.pci-0000_01_00.0",
+  "driver": "alsa",
+  "owner_module": null,
+  "properties": {
+   "device.enum.api": "udev",
+   "device.api": "alsa",
+   "media.class": "Audio/Device",
+   "api.alsa.path": "hw:0",
+   "api.alsa.card": "0",
+   "api.alsa.card.name": "HDA NVidia",
+   "device.bus": "pci",
+   "device.subsystem": "sound",
+   "device.vendor.id": "0x10de",
+   "device.vendor.name": "NVIDIA Corporation",
+   "device.product.id": "0x22e9",
+   "device.product.name": "GB203 High Definition Audio Controller",
+   "device.name": "alsa_card.pci-0000_01_00.0",
+   "device.description": "GB203 High Definition Audio Controller",
+   "device.nick": "HDA NVidia",
+   "device.icon_name": "audio-card-analog-pci",
+   "api.alsa.use-acp": "true",
+   "api.acp.auto-profile": "false",
+   "api.acp.auto-port": "false",
+   "api.dbus.ReserveDevice1.Priority": "-20",
+   "api.alsa.split-enable": "true",
+   "api.dbus.ReserveDevice1": "Audio0",
+   "spa.object.id": "2",
+   "factory.id": "15",
+   "client.id": "47",
+   "object.id": "50",
+   "object.path": "alsa:acp:NVidia",
+   "alsa.card": "0",
+   "alsa.card_name": "HDA NVidia",
+   "alsa.driver_name": "snd_hda_intel",
+   "alsa.mixer_name": "Nvidia GPU ab HDMI/DP",
+   "alsa.id": "NVidia",
+   "device.string": "0"
+  },
+  "profiles": {
+   "off": {
+    "description": "Off",
+    "sinks": 0,
+    "sources": 0,
+    "priority": 0,
+    "available": true
+   },
+   "output:hdmi-stereo": {
+    "description": "Digital Stereo (HDMI) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 5900,
+    "available": true
+   },
+   "output:hdmi-stereo-extra1": {
+    "description": "Digital Stereo (HDMI 2) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 5700,
+    "available": true
+   },
+   "output:hdmi-stereo-extra2": {
+    "description": "Digital Stereo (HDMI 3) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 5700,
+    "available": false
+   },
+   "output:hdmi-stereo-extra3": {
+    "description": "Digital Stereo (HDMI 4) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 5700,
+    "available": false
+   },
+   "output:hdmi-surround-extra2": {
+    "description": "Digital Surround 5.1 (HDMI 3) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 600,
+    "available": false
+   },
+   "output:hdmi-surround71-extra2": {
+    "description": "Digital Surround 7.1 (HDMI 3) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 600,
+    "available": false
+   },
+   "output:hdmi-surround-extra3": {
+    "description": "Digital Surround 5.1 (HDMI 4) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 600,
+    "available": false
+   },
+   "output:hdmi-surround71-extra3": {
+    "description": "Digital Surround 7.1 (HDMI 4) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 600,
+    "available": false
+   },
+   "pro-audio": {
+    "description": "Pro Audio",
+    "sinks": 4,
+    "sources": 0,
+    "priority": 1,
+    "available": true
+   }
+  },
+  "active_profile": "off",
+  "ports": {
+   "hdmi-output-0": {
+    "description": "HDMI / DisplayPort",
+    "type": "HDMI",
+    "priority": 5900,
+    "latency_offset": "0 usec",
+    "availability_group": "Legacy 1",
+    "availability": "available",
+    "properties": {
+     "port.type": "hdmi",
+     "port.availability-group": "Legacy 1",
+     "device.icon_name": "video-display",
+     "card.profile.port": "0",
+     "device.product.name": "Odyssey G60SD",
+     "iec958.codecs.detected": "[\"PCM\"]",
+     "audio.channels.detected": "2",
+     "audio.position.detected": "[FL,FR]"
+    },
+    "profiles": [
+     "output:hdmi-stereo"
+    ]
+   },
+   "hdmi-output-1": {
+    "description": "HDMI / DisplayPort 2",
+    "type": "HDMI",
+    "priority": 5800,
+    "latency_offset": "0 usec",
+    "availability_group": "Legacy 2",
+    "availability": "available",
+    "properties": {
+     "port.type": "hdmi",
+     "port.availability-group": "Legacy 2",
+     "device.icon_name": "video-display",
+     "card.profile.port": "1",
+     "device.product.name": "Odyssey G60SD",
+     "iec958.codecs.detected": "[\"PCM\"]",
+     "audio.channels.detected": "2",
+     "audio.position.detected": "[FL,FR]"
+    },
+    "profiles": [
+     "output:hdmi-stereo-extra1"
+    ]
+   },
+   "hdmi-output-2": {
+    "description": "HDMI / DisplayPort 3",
+    "type": "HDMI",
+    "priority": 5700,
+    "latency_offset": "0 usec",
+    "availability_group": "Legacy 3",
+    "availability": "not available",
+    "properties": {
+     "port.type": "hdmi",
+     "port.availability-group": "Legacy 3",
+     "device.icon_name": "video-display",
+     "card.profile.port": "2"
+    },
+    "profiles": [
+     "output:hdmi-stereo-extra2",
+     "output:hdmi-surround-extra2",
+     "output:hdmi-surround71-extra2"
+    ]
+   },
+   "hdmi-output-3": {
+    "description": "HDMI / DisplayPort 4",
+    "type": "HDMI",
+    "priority": 5600,
+    "latency_offset": "0 usec",
+    "availability_group": "Legacy 4",
+    "availability": "not available",
+    "properties": {
+     "port.type": "hdmi",
+     "port.availability-group": "Legacy 4",
+     "device.icon_name": "video-display",
+     "card.profile.port": "3"
+    },
+    "profiles": [
+     "output:hdmi-stereo-extra3",
+     "output:hdmi-surround-extra3",
+     "output:hdmi-surround71-extra3"
+    ]
+   }
+  }
+ },
+ {
+  "index": 901,
+  "name": "alsa_card.pci-0000_02_00.0",
+  "driver": "alsa",
+  "owner_module": null,
+  "properties": {
+   "device.enum.api": "udev",
+   "device.api": "alsa",
+   "media.class": "Audio/Device",
+   "api.alsa.path": "hw:1",
+   "api.alsa.card": "1",
+   "api.alsa.card.name": "HD-Audio Generic",
+   "device.bus": "pci",
+   "device.subsystem": "sound",
+   "device.vendor.id": "0x1022",
+   "device.vendor.name": "Advanced Micro Devices, Inc. [AMD]",
+   "device.product.id": "0x15e3",
+   "device.product.name": "Ryzen HD Audio Controller",
+   "device.name": "alsa_card.pci-0000_02_00.0",
+   "device.description": "Ryzen HD Audio Controller",
+   "device.nick": "HD-Audio Generic",
+   "device.icon_name": "audio-card-analog-pci",
+   "api.alsa.use-acp": "true",
+   "api.acp.auto-profile": "false",
+   "api.acp.auto-port": "false",
+   "api.dbus.ReserveDevice1.Priority": "-20",
+   "api.alsa.split-enable": "true",
+   "api.dbus.ReserveDevice1": "Audio1",
+   "spa.object.id": "4",
+   "factory.id": "15",
+   "client.id": "47",
+   "object.id": "49",
+   "object.path": "alsa:acp:Generic",
+   "alsa.card": "1",
+   "alsa.card_name": "HD-Audio Generic",
+   "alsa.driver_name": "snd_hda_intel",
+   "alsa.mixer_name": "Realtek ALC1220",
+   "alsa.id": "Generic",
+   "device.string": "1"
+  },
+  "profiles": {
+   "off": {
+    "description": "Off",
+    "sinks": 0,
+    "sources": 0,
+    "priority": 0,
+    "available": true
+   },
+   "output:analog-stereo+input:analog-stereo": {
+    "description": "Analog Stereo Duplex",
+    "sinks": 1,
+    "sources": 1,
+    "priority": 6565,
+    "available": false
+   },
+   "output:analog-stereo": {
+    "description": "Analog Stereo Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 6500,
+    "available": false
+   },
+   "output:iec958-stereo+input:analog-stereo": {
+    "description": "Digital Stereo (IEC958) Output + Analog Stereo Input",
+    "sinks": 1,
+    "sources": 1,
+    "priority": 5565,
+    "available": true
+   },
+   "output:iec958-stereo": {
+    "description": "Digital Stereo (IEC958) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 5500,
+    "available": true
+   },
+   "output:iec958-ac3-surround-51+input:analog-stereo": {
+    "description": "Digital Surround 5.1 (IEC958/AC3) Output + Analog Stereo Input",
+    "sinks": 1,
+    "sources": 1,
+    "priority": 365,
+    "available": false
+   },
+   "output:iec958-ac3-surround-51": {
+    "description": "Digital Surround 5.1 (IEC958/AC3) Output",
+    "sinks": 1,
+    "sources": 0,
+    "priority": 300,
+    "available": true
+   },
+   "input:analog-stereo": {
+    "description": "Analog Stereo Input",
+    "sinks": 0,
+    "sources": 1,
+    "priority": 65,
+    "available": false
+   },
+   "pro-audio": {
+    "description": "Pro Audio",
+    "sinks": 2,
+    "sources": 1,
+    "priority": 1,
+    "available": true
+   }
+  },
+  "active_profile": "off",
+  "ports": {
+   "analog-input-front-mic": {
+    "description": "Front Microphone",
+    "type": "Mic",
+    "priority": 8500,
+    "latency_offset": "0 usec",
+    "availability_group": "Legacy 1",
+    "availability": "not available",
+    "properties": {
+     "port.type": "mic",
+     "port.availability-group": "Legacy 1",
+     "device.icon_name": "audio-input-microphone",
+     "card.profile.port": "0"
+    },
+    "profiles": [
+     "input:analog-stereo",
+     "output:analog-stereo+input:analog-stereo",
+     "output:iec958-stereo+input:analog-stereo",
+     "output:iec958-ac3-surround-51+input:analog-stereo"
+    ]
+   },
+   "analog-input-rear-mic": {
+    "description": "Rear Microphone",
+    "type": "Mic",
+    "priority": 8200,
+    "latency_offset": "0 usec",
+    "availability_group": "Legacy 2",
+    "availability": "not available",
+    "properties": {
+     "port.type": "mic",
+     "port.availability-group": "Legacy 2",
+     "device.icon_name": "audio-input-microphone",
+     "card.profile.port": "1"
+    },
+    "profiles": [
+     "input:analog-stereo",
+     "output:analog-stereo+input:analog-stereo",
+     "output:iec958-stereo+input:analog-stereo",
+     "output:iec958-ac3-surround-51+input:analog-stereo"
+    ]
+   },
+   "analog-output-lineout": {
+    "description": "Line Out",
+    "type": "Line",
+    "priority": 9000,
+    "latency_offset": "0 usec",
+    "availability_group": "Legacy 3",
+    "availability": "not available",
+    "properties": {
+     "port.type": "line",
+     "port.availability-group": "Legacy 3",
+     "card.profile.port": "2"
+    },
+    "profiles": [
+     "output:analog-stereo",
+     "output:analog-stereo+input:analog-stereo"
+    ]
+   },
+   "analog-output-headphones": {
+    "description": "Headphones",
+    "type": "Headphones",
+    "priority": 9900,
+    "latency_offset": "0 usec",
+    "availability_group": "Legacy 4",
+    "availability": "not available",
+    "properties": {
+     "port.type": "headphones",
+     "port.availability-group": "Legacy 4",
+     "device.icon_name": "audio-headphones",
+     "card.profile.port": "3"
+    },
+    "profiles": [
+     "output:analog-stereo",
+     "output:analog-stereo+input:analog-stereo"
+    ]
+   },
+   "iec958-stereo-output": {
+    "description": "Digital Output (S/PDIF)",
+    "type": "SPDIF",
+    "priority": 0,
+    "latency_offset": "0 usec",
+    "availability_group": "",
+    "availability": "availability unknown",
+    "properties": {
+     "port.type": "spdif",
+     "card.profile.port": "4"
+    },
+    "profiles": [
+     "output:iec958-stereo",
+     "output:iec958-stereo+input:analog-stereo"
+    ]
+   }
+  }
+ }
+]

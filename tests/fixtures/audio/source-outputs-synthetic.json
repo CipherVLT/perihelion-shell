@@ -1,0 +1,53 @@
+[
+ {
+  "index": 301,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "5",
+  "source": 42,
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "mono": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "properties": {
+   "application.name": "Discord",
+   "media.name": "RecordStream",
+   "object.id": "1301",
+   "application.icon_name": "discord"
+  }
+ },
+ {
+  "index": 302,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "5",
+  "source": 35,
+  "sample_specification": "float32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "mono": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "properties": {
+   "application.name": "",
+   "media.name": "UR-RT2 Mic input",
+   "object.id": "1302",
+   "node.name": "capture.ur_rt2_mic",
+   "node.virtual": "true"
+  }
+ }
+]

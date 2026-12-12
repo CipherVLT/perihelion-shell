@@ -1,0 +1,53 @@
+[
+ {
+  "index": 36,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": null,
+  "source": 4294967295,
+  "sample_specification": "float32le 1ch 48000Hz",
+  "channel_map": "aux1",
+  "format": "pcm, format.sample_format = \"\\\"float32ne\\\"\"  format.rate = \"48000\"  format.channels = \"1\"  format.channel_map = \"\\\"aux1\\\"\"",
+  "corked": true,
+  "mute": false,
+  "volume": {
+   "aux1": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "buffer_latency_usec": 0.0,
+  "source_latency_usec": 0.0,
+  "resample_method": "PipeWire",
+  "properties": {
+   "node.name": "capture.ur_rt2_mic",
+   "audio.position": "[ AUX1 ]",
+   "stream.dont-remix": "true",
+   "target.object": "alsa_input.usb-Yamaha_Corporation_Steinberg_UR-RT2-00.pro-input-0",
+   "node.passive": "true",
+   "device.description": "UR-RT2 Mic",
+   "node.group": "loopback-31647-29",
+   "node.link-group": "loopback-31647-29",
+   "node.virtual": "true",
+   "resample.prefill": "true",
+   "resample.disable": "true",
+   "media.name": "UR-RT2 Mic input",
+   "stream.is-live": "true",
+   "node.want-driver": "true",
+   "node.autoconnect": "true",
+   "media.class": "Stream/Input/Audio",
+   "port.group": "stream.0",
+   "adapt.follower.spa-node": "",
+   "object.register": "false",
+   "factory.id": "19",
+   "clock.quantum-limit": "8192",
+   "node.loop.name": "data-loop.0",
+   "library.name": "audioconvert/libspa-audioconvert",
+   "client.id": "34",
+   "object.id": "36",
+   "module-stream-restore.id": "source-output-by-media-name:UR-RT2 Mic input"
+  }
+ }
+]

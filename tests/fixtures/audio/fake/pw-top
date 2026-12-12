@@ -1,0 +1,4 @@
+#!/bin/sh
+# shellcheck source=tests/fixtures/audio/fake/common.sh
+. "$(dirname "$0")/common.sh"
+cat "$fx/pw-top-synthetic.txt"

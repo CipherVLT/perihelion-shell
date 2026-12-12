@@ -1,0 +1,18 @@
+#!/bin/sh
+# Stand-in pactl: the synthetic fixtures (Easy Effects default, UR-RT2,
+# a Bluetooth headset), and every change accepted.
+# shellcheck source=tests/fixtures/audio/fake/common.sh
+. "$(dirname "$0")/common.sh"
+case "$*" in
+subscribe) echo "Event 'change' on sink #41"; exec sleep 3600 ;;
+"-f json info") cat "$fx/info-synthetic.json" ;;
+"-f json list sinks") cat "$fx/sinks-synthetic.json" ;;
+"-f json list sources") cat "$fx/sources-synthetic.json" ;;
+"-f json list sink-inputs") cat "$fx/sink-inputs-synthetic.json" ;;
+"-f json list source-outputs") cat "$fx/source-outputs-synthetic.json" ;;
+"-f json list cards") cat "$fx/cards-synthetic.json" ;;
+"list sinks short")  # Settings > Modules' volume row
+    printf '41\teasyeffects_sink\tPipeWire\tfloat32le 2ch 48000Hz\tIDLE\n' ;;
+"-- "*) ;;
+*) echo "fake pactl: unexpected: $*" >&2; exit 1 ;;
+esac
