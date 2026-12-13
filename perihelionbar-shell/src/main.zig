@@ -55,6 +55,9 @@ const libc_clock = struct {
 /// Monotonic milliseconds since some arbitrary epoch — only deltas are
 /// meaningful. 0.16 removed std.time.milliTimestamp/Instant, and the bar
 /// binds its own libc time helpers, so this follows suit.
+const TICK_JOIN_MS: i64 = 250;
+const UNSEEN_TICK_MS: i64 = 10_000;
+
 fn nowMs() i64 {
     var tp: posix.timespec = undefined;
     if (libc_clock.clock_gettime(1, &tp) != 0) return 0; // 1 = CLOCK_MONOTONIC
@@ -801,6 +804,10 @@ const Desktop = struct {
     pending: shm_pool.Region = shm_pool.Region.whole,
     /// Every buffer was busy at the last paint: draw again on release.
     draw_pending: bool = false,
+    /// Nothing is committed to an output nobody can see; `pending` keeps
+    /// what changed until the frame callback comes.
+    probe: shm_pool.SeenProbe = .{},
+    frame_cb: ?*wl.Callback = null,
 };
 
 const Host = struct {
@@ -1436,6 +1443,10 @@ fn presentDesktop(host: *Host, d: *Desktop) !void {
         d.pending = shm_pool.Region.empty;
         return;
     }
+    if (d.probe.unseen(nowMs())) {
+        if (!d.probe.lost(nowMs())) return;
+        dropProbe(d);
+    }
     if (d.pool == null) {
         d.shm_backend = .{ .shm = host.shm };
         d.pool = .init(&d.shm_backend, 2);
@@ -1469,10 +1480,44 @@ fn presentDesktop(host: *Host, d: *Desktop) !void {
     if (damage.full) {
         d.surface.damageBuffer(0, 0, @intCast(d.width), @intCast(d.height));
     } else for (damage.items()) |r| d.surface.damageBuffer(r.x, r.y, r.w, r.h);
+    if (d.probe.due(nowMs())) {
+        if (d.surface.frame()) |cb| {
+            d.frame_cb = cb;
+            cb.setListener(*Desktop, desktopFrameListener, d);
+            d.probe.sent(nowMs());
+        } else |_| {}
+    }
     d.surface.commit();
     pool.present(slot, &damage);
     d.pending = shm_pool.Region.empty;
     d.draw_pending = false;
+}
+
+/// Forgets a callback that has not come, so the next commit goes out.
+fn dropProbe(d: *Desktop) void {
+    if (d.frame_cb) |cb| cb.destroy();
+    d.frame_cb = null;
+    d.probe = .{};
+}
+
+fn desktopFrameListener(cb: *wl.Callback, _: wl.Callback.Event, d: *Desktop) void {
+    const was_unseen = d.probe.unseen(nowMs());
+    cb.destroy();
+    d.frame_cb = null;
+    d.probe.done(nowMs());
+    if (was_unseen) catchUp(d.host);
+}
+
+/// Back on screen: every card ticks now, then what changed is drawn.
+fn catchUp(host: *Host) void {
+    for (host.next_tick_ms[0..host.widget_count]) |*t| t.* = 0;
+    host.needs_repaint = true;
+}
+
+/// Nobody can see the cards on any output.
+fn allUnseen(host: *const Host, now: i64) bool {
+    for (host.desktops[0..host.desktop_count]) |*d| if (!d.probe.unseen(now)) return false;
+    return host.desktop_count > 0;
 }
 
 /// The compositor gave a buffer back: a frame that found both busy is
@@ -1501,6 +1546,8 @@ fn paintAllDesktops(host: *Host) void {
 fn paintDesktop(host: *Host, d: *Desktop) !void {
     if (d.width == 0 or d.height == 0) return;
     d.pending = shm_pool.Region.whole;
+    if (d.probe.unseen(nowMs())) catchUp(host);
+    dropProbe(d); // a configure is always answered with a frame
     renderTiles(host, d);
     try presentDesktop(host, d);
     for (host.desktops[0..host.desktop_count]) |*o| {
@@ -2961,10 +3008,22 @@ pub fn main(init: std.process.Init.Minimal) !void {
             if (gl.surface == null and host.pointer_over_gl) host.pointer_over_gl = false;
         }
 
+        // A card that ticks slowly takes the others that are nearly due
+        // along, so they end up sharing one wakeup instead of one each.
+        var early: i64 = 0;
+        const unseen = allUnseen(&host, now2);
         for (0..host.widget_count) |i| {
-            if (now2 >= host.next_tick_ms[i]) {
+            if (now2 >= host.next_tick_ms[i] and host.widgets[i].intervalMs() >= 500) early = TICK_JOIN_MS;
+        }
+        for (0..host.widget_count) |i| {
+            const join = if (host.widgets[i].intervalMs() >= 1000) early else 0;
+            if (now2 + join >= host.next_tick_ms[i]) {
                 if (host.widgets[i].tick()) markDirty(&host, i);
-                host.next_tick_ms[i] = now2 + host.widgets[i].intervalMs();
+                const every = host.widgets[i].intervalMs();
+                // Unseen, cards only keep their data from going stale. Notes
+                // keep their pace: their tick is about typing and saving.
+                const slow = unseen and std.meta.activeTag(host.widgets[i]) != .note1;
+                host.next_tick_ms[i] = now2 + if (slow) @max(every, UNSEEN_TICK_MS) else every;
             }
         }
 

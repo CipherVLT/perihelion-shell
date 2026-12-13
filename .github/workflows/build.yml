@@ -218,6 +218,15 @@ jobs:
           # re-probe on resume does), expect one bar / one shell again.
           cp tests/output-loss-live.sh /tmp/ && chmod a+rx /tmp/output-loss-live.sh
           runuser -u tester -- env SWAY=/tmp/sway bash /tmp/output-loss-live.sh /tmp/perihelion-bin /tmp/lock-bin
+      - name: "Idle budget: the bar and the shell stay quiet when nothing happens"
+        run: |
+          # Wakeups and started commands per second on headless sway, with
+          # stand-ins for Mango's IPC and the command-line tools. About 1.5
+          # minutes; a rate over its limit is measured again before it fails.
+          cp tests/headless/idle-rates.py /tmp/ && chmod a+rx /tmp/idle-rates.py
+          runuser -u tester -- env SWAY=/tmp/sway FONT="$(fc-match -f '%{file}' monospace)" \
+            python3 -I /tmp/idle-rates.py /tmp/perihelion-bin/perihelion-bar budget \
+            --shell /tmp/lock-bin/perihelion-shell
       - name: Lock screen pictures (every state, without locking)
         working-directory: perihelionbar-shell
         run: |

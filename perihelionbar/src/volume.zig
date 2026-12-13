@@ -175,3 +175,42 @@ test "parsePoll" {
     try tt.expect(!parsePoll("hello\n", &b).ok);
     try tt.expectEqual(@as(u8, 255), parsePoll("400\n", &b).pct);
 }
+
+/// Reads `pactl subscribe`'s output (in the C locale) in whatever pieces it
+/// arrives and tells whether the output volume may have changed.
+pub const EventFeed = struct {
+    line: [128]u8 = undefined,
+    len: usize = 0,
+
+    /// True when a completed line in `bytes` is about an output device
+    /// (volume, mute, plugged in or out) or the server (the default output).
+    pub fn add(self: *EventFeed, bytes: []const u8) bool {
+        var moved = false;
+        for (bytes) |c| {
+            if (c == '\n') {
+                if (volumeEvent(self.line[0..self.len])) moved = true;
+                self.len = 0;
+            } else if (self.len < self.line.len) {
+                self.line[self.len] = c;
+                self.len += 1;
+            }
+        }
+        return moved;
+    }
+};
+
+fn volumeEvent(line: []const u8) bool {
+    return std.mem.indexOf(u8, line, " on sink #") != null or std.mem.indexOf(u8, line, " on server") != null;
+}
+
+test "only events that can move the output volume count, also when split" {
+    const t = std.testing;
+    var f = EventFeed{};
+    try t.expect(!f.add("Event 'new' on client #7\nEvent 'remove' on client #7\n"));
+    try t.expect(!f.add("Event 'change' on sink-input #12\nEvent 'change' on source #3\n"));
+    try t.expect(f.add("Event 'change' on sink #35\n"));
+    try t.expect(f.add("Event 'change' on server #0\n"));
+    try t.expect(!f.add("Event 'change' on si"));
+    try t.expect(f.add("nk #35\nEvent 'new' on cl"));
+    try t.expect(!f.add("ient #8\n"));
+}

@@ -11,6 +11,7 @@ const xdg = wayland.client.xdg;
 const zwp = wayland.client.zwp;
 
 const dbus = @import("dbus.zig");
+const mpris_mod = @import("mpris.zig");
 const font_mod = @import("font.zig");
 const icontheme = @import("icontheme.zig");
 const dbusmenu = @import("dbusmenu.zig");
@@ -1608,6 +1609,75 @@ fn tailHasIcon(g: *const UnpinnedGroup) bool {
 fn tailButtonWidth(font: *font_mod.Font, g: *const UnpinnedGroup) i64 {
     if (tailHasIcon(g)) return launcher_icon_size;
     return textPixelWidth(font, g.name());
+}
+
+/// Reassembles one of Mango's `watch` streams into its lines and drops the
+/// repeats. Mango announces all tags on many occasions that change none of
+/// them (every title change of a focused window, for one), and the line
+/// already holds what `get all-tags` would answer, so nothing needs to be
+/// asked back.
+const WatchStream = struct {
+    buf: [16 * 1024]u8 = undefined,
+    len: usize = 0,
+    last: ?u64 = null, // hash of the last line
+
+    const Event = union(enum) {
+        none, // no complete line yet
+        same, // the same line again
+        changed: []const u8, // the new line (valid until the next call)
+        lost, // longer than the buffer: ask Mango instead
+        closed,
+    };
+
+    fn onReadable(self: *WatchStream, fd: posix.fd_t) Event {
+        const n = posix.read(fd, self.buf[self.len..]) catch return .closed;
+        if (n == 0) return .closed;
+        return self.added(n);
+    }
+
+    /// `n` more bytes are in `buf`. With several lines queued only the newest
+    /// counts.
+    fn added(self: *WatchStream, n: usize) Event {
+        self.len += n;
+        const data = self.buf[0..self.len];
+        const end = std.mem.lastIndexOfScalar(u8, data, '\n') orelse {
+            if (self.len < self.buf.len) return .none;
+            self.len = 0;
+            self.last = null;
+            return .lost;
+        };
+        const start = if (std.mem.lastIndexOfScalar(u8, data[0..end], '\n')) |p| p + 1 else 0;
+        const hash = std.hash.Wyhash.hash(0, data[start..end]);
+        if (end + 1 != data.len) {
+            // The start of the next one is here already; its rest follows in
+            // a later read, which then reports the newest state.
+            const rest = data.len - (end + 1);
+            std.mem.copyForwards(u8, self.buf[0..rest], data[end + 1 ..]);
+            self.len = rest;
+            return .none;
+        }
+        self.len = 0;
+        if (self.last == hash) return .same;
+        self.last = hash;
+        return .{ .changed = data[start..end] };
+    }
+};
+
+/// Whether this process draws running windows: only the dock does (the
+/// launcher module is retired on the top bar), so the bar asks for no list.
+fn runningShown() bool {
+    return !retiredOnBar(.launchers);
+}
+
+/// Opens a long-lived `watch` connection to Mango, or -1.
+fn watchMango(sock_path: []const u8, comptime what: []const u8) posix.fd_t {
+    const fd = connectUnixSocket(sock_path) catch return -1;
+    const cmd = "watch " ++ what ++ "\n";
+    if (std.c.write(fd, cmd, cmd.len) != @as(isize, @intCast(cmd.len))) {
+        _ = posix.system.close(fd);
+        return -1;
+    }
+    return fd;
 }
 
 /// Live window list the launcher/taskbar layer reads. Global (like
@@ -3240,7 +3310,13 @@ fn dockConfig(cfg: Config) Config {
 
 const MAX_TRAY_ITEMS = 6;
 const TRAY_ICON_SIZE = 14; // roughly matches the font's glyph height
-const TRAY_REFRESH_SECONDS: i64 = 2; // one item's icon refreshed per tick
+/// Tray apps announce a changed icon (NewIcon), so an icon is fetched when an
+/// app registers and when it says so. TRAY_RECHECK_MS is the safety net for
+/// apps that forget to; TRAY_MIN_MS holds back one that animates its icon.
+const TRAY_RECHECK_MS: i64 = 60_000;
+const TRAY_RETRY_MS: i64 = 2_000;
+const TRAY_MIN_MS: i64 = 1_000;
+const TRAY_TIMEOUT_MS: i64 = 10_000;
 
 const TrayItem = struct {
     bus_name_buf: [64]u8 = undefined,
@@ -3250,6 +3326,21 @@ const TrayItem = struct {
     pixels: [TRAY_ICON_SIZE * TRAY_ICON_SIZE]u32 = @as([TRAY_ICON_SIZE * TRAY_ICON_SIZE]u32, @splat(0)),
     has_icon: bool = false,
     fail_count: u32 = 0,
+    /// The icon name `pixels` was decoded from; empty when it came as raw
+    /// pixels. Decoding costs a sandboxed helper process and its threads
+    /// (gdk-pixbuf uses glycin), so the same name is never decoded twice.
+    icon_name_buf: [256]u8 = undefined,
+    icon_name_len: usize = 0,
+    /// The property request under way (its serial, 0 = none), and for which
+    /// property.
+    request: u32 = 0,
+    asked_name: bool = false,
+    asked_ms: i64 = 0,
+    due_ms: i64 = 0,
+
+    fn iconName(self: *const TrayItem) []const u8 {
+        return self.icon_name_buf[0..self.icon_name_len];
+    }
 
     fn busName(self: *const TrayItem) []const u8 {
         return self.bus_name_buf[0..self.bus_name_len];
@@ -3265,6 +3356,9 @@ const TrayItem = struct {
         @memcpy(self.path_buf[0..self.path_len], path[0..self.path_len]);
         self.has_icon = false;
         self.fail_count = 0;
+        self.icon_name_len = 0;
+        self.request = 0;
+        self.due_ms = 0;
     }
 };
 
@@ -3291,27 +3385,18 @@ fn downscaleArgb(src: []const u8, src_w: u32, src_h: u32, dst: []u32, dst_size: 
     }
 }
 
-/// Fetches org.kde.StatusNotifierItem's IconName property (a themed icon
-/// name, e.g. "steam_tray_mono") for one item, resolves it to a real file
-/// via icontheme.resolveIconPath, decodes it, and centers it into
-/// `item.pixels` — the fallback for apps (Steam, Spotify, ...) that don't
-/// embed raw pixel data via IconPixmap.
-fn fetchIconByName(gpa: std.mem.Allocator, c: *dbus.Connection, item: *TrayItem) !void {
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(std.heap.page_allocator);
-    try dbus.appendStringLike(&body, std.heap.page_allocator, "org.kde.StatusNotifierItem");
-    try dbus.appendStringLike(&body, std.heap.page_allocator, "IconName");
-    const reply = try c.call(.{
-        .destination = item.busName(),
-        .path = item.itemPath(),
-        .interface = "org.freedesktop.DBus.Properties",
-        .member = "Get",
-    }, .{ .bytes = body.items, .signature = "ss" });
-    defer reply.deinit();
+/// Applies a StatusNotifierItem's IconName property (a themed icon name,
+/// e.g. "steam_tray_mono"): resolves it to a real file via
+/// icontheme.resolveIconPath, decodes it, and centers it into `item.pixels`
+/// — the fallback for apps (Steam, Spotify, ...) that don't embed raw pixel
+/// data via IconPixmap. The name already shown costs nothing.
+fn applyIconName(gpa: std.mem.Allocator, reply: *const dbus.Message, item: *TrayItem) !void {
     var r = reply.bodyReader();
-    _ = try r.readSignature();
+    const sig = try r.readSignature();
+    if (!std.mem.eql(u8, sig, "s")) return error.UnexpectedType;
     const name = try r.readStringLike();
     if (name.len == 0) return error.NoIconName;
+    if (item.has_icon and std.mem.eql(u8, item.iconName(), name)) return;
 
     var path_buf: [512]u8 = undefined;
     const path_slice = icontheme.resolveIconPath(name, &path_buf) orelse return error.IconNotFound;
@@ -3324,24 +3409,13 @@ fn fetchIconByName(gpa: std.mem.Allocator, c: *dbus.Connection, item: *TrayItem)
     defer gpa.free(decoded.pixels);
     icontheme.copyIntoIconBuffer(decoded, &item.pixels, TRAY_ICON_SIZE);
     item.has_icon = true;
+    item.icon_name_len = if (name.len <= item.icon_name_buf.len) name.len else 0;
+    @memcpy(item.icon_name_buf[0..item.icon_name_len], name[0..item.icon_name_len]);
 }
 
-/// Fetches org.kde.StatusNotifierItem's IconPixmap property for one item
-/// and downscales whichever entry is the best fit into `item.pixels`.
-fn fetchIconPixmap(c: *dbus.Connection, item: *TrayItem) !void {
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(std.heap.page_allocator);
-    try dbus.appendStringLike(&body, std.heap.page_allocator, "org.kde.StatusNotifierItem");
-    try dbus.appendStringLike(&body, std.heap.page_allocator, "IconPixmap");
-
-    const reply = try c.call(.{
-        .destination = item.busName(),
-        .path = item.itemPath(),
-        .interface = "org.freedesktop.DBus.Properties",
-        .member = "Get",
-    }, .{ .bytes = body.items, .signature = "ss" });
-    defer reply.deinit();
-
+/// Applies a StatusNotifierItem's IconPixmap property, downscaling
+/// whichever entry is the best fit into `item.pixels`.
+fn applyIconPixmap(reply: *const dbus.Message, item: *TrayItem) !void {
     var r = reply.bodyReader();
     const sig = try r.readSignature(); // the variant's inner signature
     if (sig.len == 0 or sig[0] != 'a') return error.UnexpectedType;
@@ -3377,6 +3451,7 @@ fn fetchIconPixmap(c: *dbus.Connection, item: *TrayItem) !void {
     if (best_w == 0 or best_h == 0) return error.NoIcon;
     downscaleArgb(best_pixels, @intCast(best_w), @intCast(best_h), &item.pixels, TRAY_ICON_SIZE);
     item.has_icon = true;
+    item.icon_name_len = 0;
 }
 
 /// Hosts org.kde.StatusNotifierWatcher (the registration point tray icons
@@ -3388,7 +3463,6 @@ const Tray = struct {
     conn: ?dbus.Connection = null,
     items: [MAX_TRAY_ITEMS]TrayItem = @as([MAX_TRAY_ITEMS]TrayItem, @splat(.{})),
     item_count: usize = 0,
-    refresh_index: usize = 0,
 
     fn init(gpa: std.mem.Allocator) Tray {
         var self = Tray{ .gpa = gpa };
@@ -3401,6 +3475,7 @@ const Tray = struct {
             conn.close();
             return self;
         };
+        conn.addMatch("type='signal',interface='org.kde.StatusNotifierItem',member='NewIcon'") catch {};
         self.conn = conn;
         return self;
     }
@@ -3428,9 +3503,19 @@ const Tray = struct {
         if (self.item_count >= self.items.len) return; // scaffold-sized; fine for now
         self.items[self.item_count].set(bus_name, path);
         self.item_count += 1;
+        self.watchOwner(bus_name, "AddMatch");
+    }
+
+    /// Asks the bus to say when the app behind `bus_name` is gone.
+    fn watchOwner(self: *Tray, bus_name: []const u8, comptime how: []const u8) void {
+        const c: *dbus.Connection = if (self.conn) |*conn| conn else return;
+        var buf: [256]u8 = undefined;
+        const rule = std.fmt.bufPrint(&buf, "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{s}'", .{bus_name}) catch return;
+        c.matchCall(how, rule) catch {};
     }
 
     fn removeItem(self: *Tray, index: usize) void {
+        self.watchOwner(self.items[index].busName(), "RemoveMatch");
         var i = index;
         while (i + 1 < self.item_count) : (i += 1) self.items[i] = self.items[i + 1];
         self.item_count -= 1;
@@ -3448,7 +3533,12 @@ const Tray = struct {
             return;
         };
         defer msg.deinit();
-        if (msg.msg_type != .method_call) return;
+        const now_ms = monoNowMs();
+        switch (msg.msg_type) {
+            .method_call => {},
+            .method_return, .error_reply => return self.onReply(&msg, now_ms),
+            .signal => return self.onSignal(&msg, now_ms),
+        }
         const member = msg.member orelse return;
         if (!std.mem.eql(u8, member, "RegisterStatusNotifierItem")) {
             if (std.mem.eql(u8, member, "Introspect")) {
@@ -3606,33 +3696,111 @@ const Tray = struct {
         c.send(.method_return, .{ .reply_serial = msg.serial, .destination = sender, .signature = "a{sv}" }, .{ .bytes = body.items, .signature = "a{sv}" }) catch {};
     }
 
-    /// Refreshes one item's icon per call (round-robin), so a periodic
-    /// tick spreads the blocking D-Bus round-trips out instead of doing
-    /// them all at once. Drops an item after a few consecutive failures
-    /// (it's probably closed and its bus name is gone).
-    fn refreshOne(self: *Tray) void {
-        if (self.item_count == 0) return;
-        const c: *dbus.Connection = if (self.conn) |*conn| conn else return;
-        if (self.refresh_index >= self.item_count) self.refresh_index = 0;
-        const idx = self.refresh_index;
-        self.refresh_index += 1;
+    /// Asks for the icons that are due. Runs on the 1 s tick; nothing waits
+    /// for the answer, so a hung app can't hold up the bar.
+    fn tick(self: *Tray, now_ms: i64) void {
+        var i: usize = 0;
+        while (i < self.item_count) {
+            const item = &self.items[i];
+            if (item.request != 0 and now_ms - item.asked_ms >= TRAY_TIMEOUT_MS) {
+                if (!self.failed(i, now_ms)) continue; // removed: the next one is at `i`
+            }
+            if (item.request == 0 and now_ms >= item.due_ms) self.ask(item, false, now_ms);
+            i += 1;
+        }
+    }
 
-        fetchIconPixmap(c, &self.items[idx]) catch {
-            // No raw pixel data (common for apps like Steam/Spotify) — try
-            // resolving IconName to a real theme icon file instead.
-            fetchIconByName(self.gpa, c, &self.items[idx]) catch {
-                self.items[idx].fail_count += 1;
-                // Dropped after repeated failures of *both* — probably
-                // closed (bus name gone), since a stable app would succeed
-                // via one path or the other every cycle.
-                if (self.items[idx].fail_count >= 3) {
-                    self.removeItem(idx);
-                    self.refresh_index = idx;
+    fn ask(self: *Tray, item: *TrayItem, by_name: bool, now_ms: i64) void {
+        const c: *dbus.Connection = if (self.conn) |*conn| conn else return;
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(std.heap.page_allocator);
+        dbus.appendStringLike(&body, std.heap.page_allocator, "org.kde.StatusNotifierItem") catch return;
+        dbus.appendStringLike(&body, std.heap.page_allocator, if (by_name) "IconName" else "IconPixmap") catch return;
+        item.request = c.request(.{
+            .destination = item.busName(),
+            .path = item.itemPath(),
+            .interface = "org.freedesktop.DBus.Properties",
+            .member = "Get",
+        }, .{ .bytes = body.items, .signature = "ss" }) catch return;
+        item.asked_name = by_name;
+        item.asked_ms = now_ms;
+        item.due_ms = now_ms + TRAY_RECHECK_MS;
+    }
+
+    fn onReply(self: *Tray, msg: *const dbus.Message, now_ms: i64) void {
+        const serial = msg.reply_serial orelse return;
+        for (self.items[0..self.item_count], 0..) |*item, i| {
+            if (item.request == 0 or item.request != serial) continue;
+            item.request = 0;
+            const ok = msg.msg_type == .method_return;
+            if (!item.asked_name) {
+                if (ok) {
+                    if (applyIconPixmap(msg, item)) {
+                        item.fail_count = 0;
+                        return;
+                    } else |_| {}
                 }
+                // No raw pixel data (common for apps like Steam/Spotify):
+                // the icon's name, then.
+                const due = item.due_ms; // a NewIcon meanwhile stays due
+                self.ask(item, true, now_ms);
+                item.due_ms = @min(due, item.due_ms);
                 return;
-            };
-        };
-        self.items[idx].fail_count = 0;
+            }
+            if (ok) {
+                if (applyIconName(self.gpa, msg, item)) {
+                    item.fail_count = 0;
+                    return;
+                } else |_| {}
+            }
+            _ = self.failed(i, now_ms);
+            return;
+        }
+    }
+
+    /// Neither property gave an icon. Dropped after repeated failures:
+    /// probably closed, since a stable app succeeds via one path or the
+    /// other. False when the item was removed.
+    fn failed(self: *Tray, i: usize, now_ms: i64) bool {
+        const item = &self.items[i];
+        item.request = 0;
+        item.due_ms = now_ms + TRAY_RETRY_MS;
+        item.fail_count += 1;
+        if (item.fail_count < 3) return true;
+        self.removeItem(i);
+        return false;
+    }
+
+    fn onSignal(self: *Tray, msg: *const dbus.Message, now_ms: i64) void {
+        const member = msg.member orelse return;
+        const sender = msg.sender orelse return;
+        if (std.mem.eql(u8, member, "NewIcon")) {
+            for (self.items[0..self.item_count]) |*item| {
+                if (!std.mem.eql(u8, item.busName(), sender) or !std.mem.eql(u8, item.itemPath(), msg.path orelse "")) continue;
+                if (item.request == 0 and now_ms - item.asked_ms >= TRAY_MIN_MS) {
+                    self.ask(item, false, now_ms);
+                } else item.due_ms = item.asked_ms + TRAY_MIN_MS; // the tick asks
+            }
+        } else if (std.mem.eql(u8, member, "NameOwnerChanged")) {
+            var r = msg.bodyReader();
+            const name = r.readStringLike() catch return;
+            _ = r.readStringLike() catch return;
+            const owner = r.readStringLike() catch return;
+            if (owner.len > 0) return;
+            for (self.items[0..self.item_count], 0..) |*item, i| {
+                if (!std.mem.eql(u8, item.busName(), name)) continue;
+                self.removeItem(i);
+                return;
+            }
+        }
+    }
+
+    /// The icon theme changed: names resolve to other files now.
+    fn iconThemeChanged(self: *Tray) void {
+        for (self.items[0..self.item_count]) |*item| {
+            item.icon_name_len = 0;
+            item.due_ms = 0;
+        }
     }
 
     /// Activate (left click) and ContextMenu (right click) are both
@@ -4209,6 +4377,7 @@ var vol_open_bar: ?*Bar = null;
 /// instead of on the 5s timer's schedule. Event-driven; the timer poll
 /// stays as fallback. -1 when down (the 1s
 /// tick respawns past CAVA-style delay via vol_sub_dead_since).
+var vol_sub_events: volmath.EventFeed = .{};
 var vol_sub_fd: posix.fd_t = -1;
 /// The `pactl subscribe` behind vol_sub_fd, ended with it.
 var vol_sub_pid: c_int = -1;
@@ -4540,6 +4709,7 @@ fn volumePollFd(dock: bool, sub_fd: posix.fd_t, timer_fd: posix.fd_t) posix.fd_t
 /// to kick a prompt volume re-poll.
 fn startVolumeSubscribe() void {
     if (vol_sub_fd >= 0 or !volumeWatched(dock_mode)) return;
+    vol_sub_events = .{};
     var pipe_fds: [2]posix.fd_t = undefined;
     if (std.c.pipe(&pipe_fds) != 0) return;
     const read_fd = pipe_fds[0];
@@ -4556,7 +4726,8 @@ fn startVolumeSubscribe() void {
         _ = std.c.dup2(write_fd, 1);
         _ = posix.system.close(write_fd);
         _ = posix.system.close(read_fd);
-        var argv = [_:null]?[*:0]const u8{ "env", "pactl", "subscribe", null };
+        // LC_ALL=C: pactl translates the lines volmath.EventFeed reads.
+        var argv = [_:null]?[*:0]const u8{ "env", "LC_ALL=C", "pactl", "subscribe", null };
         _ = std.c.execve("/usr/bin/env", &argv, std.c.environ);
         std.c._exit(127);
     }
@@ -4566,24 +4737,23 @@ fn startVolumeSubscribe() void {
 }
 
 /// Drains pending subscribe events; true when the feed died (EOF/error) and
-/// the caller should close it for the 1s-tick respawn. Any events at all
-/// mean audio state may have moved — kick a volume re-poll (guarded
-/// no-op while one is in flight, so bursts coalesce).
+/// the caller should close it for the 1s-tick respawn. Only an event that
+/// can move the master level kicks a volume re-poll (guarded no-op while
+/// one is in flight, so bursts coalesce): most are clients coming and going,
+/// the re-poll's own pactl runs among them.
 fn readVolumeSubscribe(cmd: *PolledCommand) bool {
     if (vol_sub_fd < 0) return true;
     var chunk: [512]u8 = undefined;
-    var saw_data = false;
+    var moved = false;
     while (true) {
         const n = posix.read(vol_sub_fd, &chunk) catch |err| {
             if (err == error.WouldBlock) break;
             return true;
         };
         if (n == 0) return true;
-        saw_data = true;
+        if (vol_sub_events.add(chunk[0..n])) moved = true;
     }
-    // Events mean audio state may have moved — kick a volume re-poll. The
-    // fetch's in-flight guard coalesces a knob turn's burst into one run.
-    if (saw_data) startVolumeFetch(cmd);
+    if (moved) startVolumeFetch(cmd);
     return false;
 }
 
@@ -6040,7 +6210,7 @@ const Bar = struct {
     weather: *BarWeather,
     pacman: *PolledCommand,
     volume: *PolledCommand,
-    mpris: *PolledCommand,
+    mpris: *const mpris_mod.Players,
     tray: *Tray,
     font: *font_mod.Font,
     compositor: *wl.Compositor,
@@ -6337,6 +6507,35 @@ fn drawAllBars(bars: []Bar) void {
     }
 }
 
+/// The compositor said something on its event stream: update the workspace
+/// rail and, in the dock, the running windows.
+fn onCompositorEvent(slot: *posix.pollfd, workspaces: *Workspaces, stream: *WatchStream, bars: []Bar) void {
+    const sig_before = activeWorkspaceSig(workspaces.list.items);
+    switch (workspaces.mode) {
+        // Hyprland names the event, not the new state: drain what is queued
+        // and re-read the workspaces.
+        .hyprland => {
+            var drain_buf: [4096]u8 = undefined;
+            _ = posix.read(slot.fd, &drain_buf) catch {};
+            workspaces.refresh() catch |err| logging.warn("workspaces refresh failed: {}", .{err});
+        },
+        .mango => switch (stream.onReadable(slot.fd)) {
+            .none, .same => return,
+            .changed => |json| workspaces.scanMango(json) catch |err| logging.warn("workspaces refresh failed: {}", .{err}),
+            .lost => workspaces.refresh() catch |err| logging.warn("workspaces refresh failed: {}", .{err}),
+            .closed => {
+                logging.warn("workspaces: Mango closed the tag stream", .{});
+                slot.fd = -1; // poll() skips it; a closed socket stays readable
+                return;
+            },
+        },
+    }
+    if (activeWorkspaceSig(workspaces.list.items) != sig_before) ws_motion_until_ms = monoNowMs() + WS_MOTION_MS;
+    // Windows may have opened or closed with it.
+    if (runningShown()) _ = running_state.refresh() catch false;
+    drawAllBars(bars);
+}
+
 pub fn main() void {
     cli_version.handle("perihelion-bar");
     logging.init(if (getenv("PERIHELIONBAR_DOCK") != null) "perihelion-dock" else "perihelion-bar");
@@ -6517,16 +6716,19 @@ fn realMain() !void {
         // Mango's change channel: on the same socket as commands, sending
         // "watch all-tags\n" keeps the connection open and streams a full
         // refresh frame after every tag change.
-        const fd = connectUnixSocket(std.mem.sliceTo(sig, 0)) catch break :blk -1;
-        const cmd = "watch all-tags\n";
-        if (std.c.write(fd, cmd, cmd.len) != @as(isize, @intCast(cmd.len))) {
-            _ = posix.system.close(fd);
-            break :blk -1;
-        }
-        break :blk fd;
+        break :blk watchMango(std.mem.sliceTo(sig, 0), "all-tags");
     } else -1;
     defer if (comp_event_fd >= 0) {
         _ = posix.system.close(comp_event_fd);
+    };
+    // The dock marks the focused window, and a focus change alone leaves the
+    // tags as they are: Mango has a stream for that too.
+    const focus_fd: posix.fd_t = if (runningShown() and workspaces.mode == .mango and mango_sig != null)
+        watchMango(std.mem.sliceTo(mango_sig.?, 0), "focusing-client")
+    else
+        -1;
+    defer if (focus_fd >= 0) {
+        _ = posix.system.close(focus_fd);
     };
 
     var weather: BarWeather = .{};
@@ -6537,8 +6739,8 @@ fn realMain() !void {
     var volume: PolledCommand = .{};
     if (volumeWatched(dock_mode)) startVolumeFetch(&volume);
     startVolumeSubscribe();
-    var mpris: PolledCommand = .{};
-    startMprisFetch(&mpris);
+    var mpris = mpris_mod.Players.init();
+    defer mpris.deinit();
     // Dock mode: the top bar hosts the tray (one StatusNotifierWatcher).
     var tray = if (dock_mode) Tray{ .gpa = gpa } else Tray.init(gpa);
     defer tray.deinit();
@@ -6644,8 +6846,6 @@ fn realMain() !void {
     defer if (weather.cmd.pending_fd >= 0) {
         _ = posix.system.close(weather.cmd.pending_fd);
     };
-    const pacman_timer_fd = try createIntervalTimer(PACMAN_REFRESH_SECONDS);
-    defer _ = posix.system.close(pacman_timer_fd);
     defer if (pacman_updates.pending_fd >= 0) {
         _ = posix.system.close(pacman_updates.pending_fd);
     };
@@ -6654,18 +6854,11 @@ fn realMain() !void {
     defer if (volume.pending_fd >= 0) {
         _ = posix.system.close(volume.pending_fd);
     };
-    const mpris_timer_fd = try createIntervalTimer(MPRIS_REFRESH_SECONDS);
-    defer _ = posix.system.close(mpris_timer_fd);
-    defer if (mpris.pending_fd >= 0) {
-        _ = posix.system.close(mpris.pending_fd);
-    };
     const scroll_timer_fd = try createMsIntervalTimer(SCROLL_INTERVAL_MS);
     defer _ = posix.system.close(scroll_timer_fd);
     // The animation tick runs only while something animates (animTickWanted,
     // synced before every poll): an idle bar has no timer waking it.
     var anim_clock = shm_pool.AnimClock{ .fd = scroll_timer_fd, .interval_ms = SCROLL_INTERVAL_MS, .armed = true };
-    const tray_timer_fd = try createIntervalTimer(TRAY_REFRESH_SECONDS);
-    defer _ = posix.system.close(tray_timer_fd);
     defer _ = posix.system.close(timer_fd);
 
     // SIGUSR1 live-reload: a process-wide sigaction handler writes a byte to
@@ -6741,25 +6934,23 @@ fn realMain() !void {
     const netspeed_interval: i64 = network_entry_interval orelse NET_SPEED_REFRESH_SECONDS;
     const netssid_interval: i64 = network_entry_interval orelse NET_SSID_REFRESH_SECONDS;
 
-    const sysstats_timer_fd = try createIntervalTimer(sysstats_interval);
-    defer _ = posix.system.close(sysstats_timer_fd);
-    const battery_timer_fd = try createIntervalTimer(battery_interval);
-    defer _ = posix.system.close(battery_timer_fd);
-    const disk_timer_fd = try createIntervalTimer(disk_interval);
-    defer _ = posix.system.close(disk_timer_fd);
-    const netspeed_timer_fd = try createIntervalTimer(netspeed_interval);
-    defer _ = posix.system.close(netspeed_timer_fd);
-    const netssid_timer_fd = try createIntervalTimer(netssid_interval);
-    defer _ = posix.system.close(netssid_timer_fd);
+    // Sampled on the main tick, and only while the bar shows them.
+    var sysstats_due = Sampler{ .every = sysstats_interval };
+    var battery_due = Sampler{ .every = battery_interval };
+    var disk_due = Sampler{ .every = disk_interval };
+    var netspeed_due = Sampler{ .every = netspeed_interval };
+    var netssid_due = Sampler{ .every = netssid_interval };
     defer if (net_ssid.pending_fd >= 0) {
         _ = posix.system.close(net_ssid.pending_fd);
     };
 
     findBattery();
-    sampleSysStats(); // first sample has no delta yet (cpu_pct stays 0 until the next tick); temps discover their sensors on the first tick
-    sampleDisk();
-    sampleNetSpeed();
-    startNetSsidFetch(&net_ssid);
+    // First samples now, so the first frame has them (rates need two).
+    if (sysstats_due.now(sysStatsShown(), 0)) sampleSysStats();
+    if (battery_due.now(batteryShown(), 0)) sampleBattery();
+    if (disk_due.now(rightShown(.disk), 0)) sampleDisk();
+    if (netspeed_due.now(netSpeedShown(), 0)) sampleNetSpeed();
+    if (netssid_due.now(ssidShown(), 0)) startNetSsidFetch(&net_ssid);
 
     initCustomScripts();
     var custom_script_timer_fds: [MAX_CUSTOM_SCRIPTS]posix.fd_t = @as([MAX_CUSTOM_SCRIPTS]posix.fd_t, @splat(-1));
@@ -6777,7 +6968,7 @@ fn realMain() !void {
         closeCava();
         closeVolumeSubscribe();
     }
-    // cava starts with the first mpris fetch that finds a player Playing
+    // cava starts with the first media text that has a player Playing
     // (cavaUpdate), not at startup.
     initBacklight();
     initNotifications();
@@ -6795,21 +6986,21 @@ fn realMain() !void {
         .{ .fd = comp_event_fd, .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the wttr.in refresh timer; slot kept so indices don't shift
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // weather.pending_fd, refreshed below
-        .{ .fd = pacman_timer_fd, .events = posix.POLL.IN, .revents = 0 },
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the package-updates timer (no such module here); slot kept
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // pacman_updates.pending_fd
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // volume_timer_fd, only while no subscribe feed (volumePollFd)
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // volume.pending_fd
-        .{ .fd = mpris_timer_fd, .events = posix.POLL.IN, .revents = 0 },
-        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // mpris.pending_fd
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the playerctl timer; slot kept so indices don't shift
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // mpris.fd() (players over D-Bus), refreshed below
         .{ .fd = scroll_timer_fd, .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // tray.pollFd(), refreshed below
-        .{ .fd = tray_timer_fd, .events = posix.POLL.IN, .revents = 0 },
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // was the tray refresh timer; slot kept so indices don't shift
         .{ .fd = sigusr1_fd, .events = posix.POLL.IN, .revents = 0 }, // [14]
-        .{ .fd = sysstats_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [15]
-        .{ .fd = battery_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [16]
-        .{ .fd = disk_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [17]
-        .{ .fd = netspeed_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [18]
-        .{ .fd = netssid_timer_fd, .events = posix.POLL.IN, .revents = 0 }, // [19]
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [15] was the sysstats timer; slot kept
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [16] was the battery timer; slot kept
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [17] was the disk timer; slot kept
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [18] was the netspeed timer; slot kept
+        .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [19] was the netssid timer; slot kept
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [20] net_ssid.pending_fd, refreshed below
         .{ .fd = custom_script_timer_fds[0], .events = posix.POLL.IN, .revents = 0 }, // [21]
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [22] custom_scripts[0].pending_fd, refreshed below
@@ -6827,12 +7018,16 @@ fn realMain() !void {
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [33] makoctl pipe, refreshed below
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [34] Control Center state read
         .{ .fd = -1, .events = posix.POLL.IN, .revents = 0 }, // [35] brightnessctl (slider)
+        .{ .fd = focus_fd, .events = posix.POLL.IN, .revents = 0 }, // [36] Mango's focused window (dock)
     };
     comptime {
         if (MAX_CUSTOM_SCRIPTS != 4) @compileError("poll_fds' custom-script slots [21..28] are hand-unrolled for MAX_CUSTOM_SCRIPTS == 4; update both if that changes");
     }
 
-    var second_count: i64 = 0;
+    var second_count: i64 = 0; // ticks: a second each, HIDDEN_TICK_S while unseen
+    var tag_stream: WatchStream = .{};
+    var focus_stream: WatchStream = .{};
+    var focus_id: ?i32 = null;
 
     while (true) {
         // Flush any outstanding requests (e.g. from the last commit) before
@@ -6842,7 +7037,7 @@ fn realMain() !void {
         poll_fds[6].fd = pacman_updates.pending_fd;
         poll_fds[7].fd = volumePollFd(dock_mode, vol_sub_fd, volume_timer_fd);
         poll_fds[8].fd = volume.pending_fd;
-        poll_fds[10].fd = mpris.pending_fd;
+        poll_fds[10].fd = mpris.fd();
         poll_fds[12].fd = tray.pollFd(); // -1 if the tray failed to set up; poll() ignores it
         poll_fds[20].fd = net_ssid.pending_fd;
         poll_fds[22].fd = custom_scripts[0].pending_fd;
@@ -6858,6 +7053,14 @@ fn realMain() !void {
         poll_fds[35].fd = g_bri_proc.fd;
 
         anim_clock.sync(animTickWanted(bars[0..bar_count]));
+        // Locked, screen off, or behind a fullscreen window: everything that
+        // is polled for the eye slows down. The first frame callback after
+        // that ends it with a tick (and a redraw) at once.
+        if (allUnseen(bars[0..bar_count]) != bars_unseen) {
+            bars_unseen = !bars_unseen;
+            setTick(timer_fd, if (bars_unseen) HIDDEN_TICK_S else 1, !bars_unseen);
+            _ = cavaUpdate(second_count); // no equalizer for nobody
+        }
         _ = try posix.poll(&poll_fds, -1);
 
         if (poll_fds[32].revents & (posix.POLL.PRI | posix.POLL.ERR) != 0) {
@@ -6902,7 +7105,7 @@ fn realMain() !void {
             // drawAllBars at the end of this tick picks up any change.
             // Silent on failure (the event path above already warns, and a
             // dead compositor socket would otherwise spam once per 2s).
-            if (@rem(second_count, 2) == 0) {
+            if (runningShown() and @rem(second_count, 2) == 0) {
                 _ = running_state.refresh() catch false;
                 // New arrivals get their taskbar icons outside the draw
                 // path (SVG raster would hitch frames), bounded per tick.
@@ -6923,6 +7126,16 @@ fn realMain() !void {
             } else {
                 vol_sub_dead_since = 0;
             }
+            tray.tick(monoNowMs());
+            if (sysstats_due.now(sysStatsShown(), second_count)) sampleSysStats();
+            if (battery_due.now(batteryShown(), second_count)) sampleBattery();
+            if (disk_due.now(rightShown(.disk), second_count)) sampleDisk();
+            if (netspeed_due.now(netSpeedShown(), second_count)) sampleNetSpeed();
+            if (netssid_due.now(ssidShown(), second_count)) startNetSsidFetch(&net_ssid);
+            // A playing track's position moves on every 2 s: smooth enough
+            // for a thin line. (The drawAllBars below shows it.)
+            if (@rem(second_count, 2) == 0) _ = mpris.tick(monoNowMs());
+            if (mprisAnyPlaying(mpris.text())) cava_last_playing_tick = second_count;
             // cava runs only while something draws with it and a player
             // played in the last CAVA_IDLE_STOP_SECONDS; a dead one is
             // retried on a slow timer (it can exit on its own when the audio
@@ -6949,27 +7162,22 @@ fn realMain() !void {
             drawAllBars(bars[0..bar_count]);
         }
         if (poll_fds[2].revents & posix.POLL.IN != 0) {
-            // Don't bother parsing which event(s) arrived — just drain
-            // what's queued and re-fetch the full workspace/tag list. Simpler
-            // than tracking the compositor's various workspace event payloads,
-            // and cheap enough for something that only fires on user action.
-            var drain_buf: [4096]u8 = undefined;
-            _ = posix.read(comp_event_fd, &drain_buf) catch {};
-            const sig_before = activeWorkspaceSig(workspaces.list.items);
-            workspaces.refresh() catch |err| {
-                logging.warn("workspaces refresh failed: {}", .{err});
-            };
-            if (activeWorkspaceSig(workspaces.list.items) != sig_before) {
-                ws_motion_until_ms = monoNowMs() + WS_MOTION_MS;
+            onCompositorEvent(&poll_fds[2], &workspaces, &tag_stream, bars[0..bar_count]);
+        }
+        if (poll_fds[36].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) {
+            switch (focus_stream.onReadable(poll_fds[36].fd)) {
+                // The line also changes with the title; only another window
+                // is news.
+                .changed => |json| {
+                    const id = extractJsonInt(json, "\"id\"");
+                    if (id != focus_id) {
+                        focus_id = id;
+                        if (running_state.refresh() catch false) drawAllBars(bars[0..bar_count]);
+                    }
+                },
+                .closed => poll_fds[36].fd = -1, // the 2 s look at the windows stays
+                .none, .same, .lost => {},
             }
-            // Same event means windows may have opened/closed/focused —
-            // re-read the client list so dots and tail track it.
-            const running_changed = running_state.refresh() catch |err| blk: {
-                logging.warn("running apps refresh failed: {}", .{err});
-                break :blk false;
-            };
-            _ = running_changed;
-            drawAllBars(bars[0..bar_count]);
         }
         // POLLHUP (not just POLLIN) needs to trigger a read attempt too:
         // once a pipe is fully drained and its write end has closed, Linux
@@ -6983,10 +7191,6 @@ fn realMain() !void {
                 // Not reaped here — see the once-a-second tick above.
                 drawAllBars(bars[0..bar_count]);
             }
-        }
-        if (poll_fds[5].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(pacman_timer_fd, std.mem.asBytes(&expirations)) catch {};
         }
         if (poll_fds[6].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) {
             if (pacman_updates.onReadable()) {
@@ -7033,15 +7237,8 @@ fn realMain() !void {
                 drawAllBars(bars[0..bar_count]);
             }
         }
-        if (poll_fds[9].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(mpris_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            startMprisFetch(&mpris);
-        }
         if (poll_fds[10].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) {
-            if (mpris.onReadable()) {
-                _ = posix.system.close(mpris.pending_fd);
-                mpris.pending_fd = -1;
+            if (mpris.onReadable(monoNowMs())) {
                 if (mprisAnyPlaying(mpris.text())) cava_last_playing_tick = second_count;
                 _ = cavaUpdate(second_count);
                 drawAllBars(bars[0..bar_count]);
@@ -7119,22 +7316,6 @@ fn realMain() !void {
         if (poll_fds[12].revents & posix.POLL.IN != 0) {
             tray.onReadable(); // shared: one D-Bus connection/icon set for every bar
             drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[13].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(tray_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            tray.refreshOne();
-            // drawer_anim, not drawer_expanded — icons are still visible
-            // (fading) partway through a collapse even once drawer_expanded
-            // has already flipped back to false. Per-bar: each bar's own
-            // drawer independently decides whether it needs a redraw.
-            for (bars[0..bar_count]) |*b| {
-                if (b.drawer_anim > 0.0) {
-                    drawAndCommit(b) catch |err| {
-                        logging.err("draw failed: {}", .{err});
-                    };
-                }
-            }
         }
         if (poll_fds[14].revents & posix.POLL.IN != 0) {
             // Drain the SIGUSR1 self-pipe. Multiple quick reloads coalesce
@@ -7250,6 +7431,7 @@ fn realMain() !void {
                     // A new theme: running apps and the trash re-resolve
                     // too (pins already do on every reload).
                     trash_icon.resolved = false;
+                    tray.iconThemeChanged();
                     for (&tail_icons) |*c| c.* = .{};
                 }
 
@@ -7298,35 +7480,6 @@ fn realMain() !void {
             } else if (reload_full) {
                 logging.warn("config: reload failed, keeping previous config", .{});
             }
-        }
-        if (poll_fds[15].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(sysstats_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            sampleSysStats();
-            drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[16].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(battery_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            sampleBattery();
-            drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[17].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(disk_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            sampleDisk();
-            drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[18].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(netspeed_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            sampleNetSpeed();
-            drawAllBars(bars[0..bar_count]);
-        }
-        if (poll_fds[19].revents & posix.POLL.IN != 0) {
-            var expirations: u64 = undefined;
-            _ = posix.read(netssid_timer_fd, std.mem.asBytes(&expirations)) catch {};
-            startNetSsidFetch(&net_ssid);
         }
         if (poll_fds[20].revents & (posix.POLL.IN | posix.POLL.HUP) != 0) {
             if (net_ssid.onReadable()) {
@@ -7397,6 +7550,27 @@ fn createMsIntervalTimer(ms: i64) !posix.fd_t {
     if (std.c.timerfd_settime(fd, 0, &spec, null) != 0) return error.TimerSetFailed;
 
     return fd;
+}
+
+const HIDDEN_TICK_S: i64 = 10;
+var bars_unseen: bool = false;
+
+/// Sets the main tick's period; `at_once` makes the next one due right away.
+fn setTick(fd: posix.fd_t, seconds: i64, at_once: bool) void {
+    const period = std.os.linux.timespec{ .sec = @intCast(seconds), .nsec = 0 };
+    const spec = std.os.linux.itimerspec{
+        .it_interval = period,
+        .it_value = if (at_once) .{ .sec = 0, .nsec = 1 } else period,
+    };
+    _ = std.c.timerfd_settime(fd, 0, &spec, null);
+}
+
+/// Whether nobody can see any of the bars: the compositor has withheld the
+/// frame callback for a frame it got a while ago.
+fn allUnseen(bars: []const Bar) bool {
+    const now_ms = monoNowMs();
+    for (bars) |*b| if (!b.pacer.unseen(now_ms)) return false;
+    return bars.len > 0;
 }
 
 /// Reaps any finished detached children (weather's `curl` fetches; the
@@ -7689,7 +7863,7 @@ const CAVA_NEVER: i64 = std.math.minInt(i64) / 4;
 /// 12.5 MB RSS on the real session), so only stopping it saves that.
 const CAVA_IDLE_STOP_SECONDS: i64 = 10;
 
-/// The 1 Hz tick of the last mpris fetch that found a player Playing.
+/// The last 1 Hz tick at which a player was Playing.
 var cava_last_playing_tick: i64 = CAVA_NEVER;
 
 /// Whether cava should be running: something draws with it and a player
@@ -7698,7 +7872,7 @@ fn cavaShouldRun(wanted: bool, now_tick: i64, last_playing_tick: i64) bool {
     return wanted and now_tick - last_playing_tick < CAVA_IDLE_STOP_SECONDS;
 }
 
-/// Whether the mpris fetch output (MPRIS_SCRIPT) says any player is
+/// Whether the media text (mpris.zig, Players.text) says any player is
 /// Playing: the player shown is ("PLAYER|Playing|..."), or a third line
 /// "playing" says another one is.
 fn mprisAnyPlaying(raw: []const u8) bool {
@@ -7728,12 +7902,12 @@ fn cavaIdleStop() bool {
 }
 
 /// Starts or stops cava for the state now (1 Hz tick, and right after an
-/// mpris fetch so playback starts it without waiting for the tick). At most
+/// media change so playback starts it without waiting for the tick). At most
 /// one cava: startCavaFetch is a no-op while one runs. A cava that died on
 /// its own is restarted no sooner than CAVA_RESPAWN_SECONDS later. Returns
 /// whether the bar needs a redraw.
 fn cavaUpdate(now_tick: i64) bool {
-    if (!cavaShouldRun(cavaWanted(), now_tick, cava_last_playing_tick)) {
+    if (!cavaShouldRun(cavaWanted() and !bars_unseen, now_tick, cava_last_playing_tick)) {
         if (cava_state.pending_fd >= 0 or cava_state.has_data) return cavaIdleStop();
         return false;
     }
@@ -7934,6 +8108,44 @@ fn findRightEntry(kind: ModuleKind) ?ModuleEntry {
     }
     return null;
 }
+
+/// Whether the bar draws `kind` on the right: its data is only sampled then.
+fn rightShown(kind: ModuleKind) bool {
+    const e = findRightEntry(kind) orelse return false;
+    return e.enabled and !retiredOnBar(kind);
+}
+
+/// The network module shows the speed unless its mode says "ssid"; only that
+/// mode needs nmcli.
+fn ssidShown() bool {
+    if (!rightShown(.network)) return false;
+    return std.mem.eql(u8, findRightEntry(.network).?.mode orelse "speed", "ssid");
+}
+
+fn netSpeedShown() bool {
+    return rightShown(.network) and !ssidShown();
+}
+
+fn batteryShown() bool {
+    return battery_state.found and rightShown(.battery);
+}
+
+fn sysStatsShown() bool {
+    return rightShown(.cpu) or rightShown(.ram) or rightShown(.cpu_temp);
+}
+
+/// When a module's data is read again: every `every` ticks while it is
+/// shown, and at once when a settings change starts showing it.
+const Sampler = struct {
+    every: i64,
+    shown: bool = false,
+
+    fn now(self: *Sampler, shown: bool, tick: i64) bool {
+        const first = shown and !self.shown;
+        self.shown = shown;
+        return first or (shown and @rem(tick, @max(1, self.every)) == 0);
+    }
+};
 
 /// Reads up to buf.len bytes of a small /proc or /sys pseudo-file directly
 /// into a caller-supplied fixed buffer — no allocation, for the tiny
@@ -8328,9 +8540,7 @@ fn startCustomScriptFetch(cmd: *PolledCommand, command: []const u8) void {
     cmd.startFetch("/bin/sh", &argv);
 }
 
-const PACMAN_REFRESH_SECONDS: i64 = 3600; // matches custom/pacman's "interval": 3600
 const VOLUME_REFRESH_SECONDS: i64 = 5; // wireplumber has no interval (event-driven); polled here instead
-const MPRIS_REFRESH_SECONDS: i64 = 2; // mpris has no interval either (also event-driven); polled here instead
 const SCROLL_INTERVAL_MS: i64 = 60; // drawer fade + hover/morph animation tick
 const DRAWER_ANIM_STEP: f32 = 0.25; // fraction of the fade per SCROLL_INTERVAL_MS tick (~240ms full fade)
 
@@ -8366,7 +8576,7 @@ const BarWeather = struct {
 
     /// Starts the request weather.zig asks for, if one is due.
     fn pump(self: *BarWeather) void {
-        if (self.cmd.pending_fd >= 0) return;
+        if (self.cmd.pending_fd >= 0 or !rightShown(.weather)) return;
         const now = monoNowMs();
         const url = self.svc.poll(now) orelse return;
         self.len = 0;
@@ -8498,47 +8708,7 @@ fn startVolumeFetch(cmd: *PolledCommand) void {
     cmd.startFetch("/bin/sh", &argv);
 }
 
-// Finds the first playerctl-visible player that's actually Playing or
-// Paused and prints two lines: "PLAYER|STATUS|ARTIST - TITLE" then
-// "POSITION|LENGTH" (the player name is used to target play/pause/prev/next
-// clicks at this exact player via spawnPlayerctlCommand, not just for
-// display). Position/length are MPRIS microseconds for the progress
-// underline; players that don't report them leave the fields empty and the
-// bar simply shows no progress. Two lines (not extra |-fields) because track
-// titles may contain '|' themselves — the second line carries only integers,
-// so it parses unambiguously. (Same convention as perihelionbar-shell's
-// MPRIS_SCRIPT, which uses \x1f separators for the same reason; a second
-// line is simpler here since this script already prints exactly one.)
-// Deliberately not filtered by player name (~/.config/waybar/config's old
-// "mpris" module ignored "firefox" entirely, which also hides every
-// Firefox-family browser tab — Zen Browser registers as
-// "firefox.instance_<pid>" too, same as vanilla Firefox) — instead skips
-// Stopped entries, which is what that filter was really working around:
-// Firefox-family browsers leave a stale "Stopped" MPRIS entry with the last
-// tab's title lingering after the tab closes.
-// No output at all if every visible player is Stopped/none exist — same
-// as the real module in that case. When the player shown is not Playing, a
-// third line "playing" says another player is (one `playerctl -a status`,
-// only then), so the cava idle-stop (cavaUpdate) never stops the equalizer
-// during playback just because a paused player is listed first.
-const MPRIS_SCRIPT =
-    \\for p in $(playerctl -l 2>/dev/null); do
-    \\  out=$(playerctl -p "$p" metadata --format "{{status}}|{{artist}} - {{title}}" 2>/dev/null) || continue
-    \\  case "$out" in Stopped\|*) continue;; esac
-    \\  pos=$(playerctl -p "$p" position 2>/dev/null) || pos=""
-    \\  len=$(playerctl -p "$p" metadata mpris:length 2>/dev/null) || len=""
-    \\  printf '%s|%s\n%s|%s' "$p" "$out" "$pos" "$len"
-    \\  case "$out" in Playing\|*) ;; *) case "$(playerctl -a status 2>/dev/null)" in *Playing*) printf '\nplaying';; esac;; esac
-    \\  break
-    \\done
-;
-
-fn startMprisFetch(cmd: *PolledCommand) void {
-    var argv = [_:null]?[*:0]const u8{ "sh", "-c", MPRIS_SCRIPT, null };
-    cmd.startFetch("/bin/sh", &argv);
-}
-
-/// Parses playerctl's decimal-seconds position ("211.716851", or a bare
+/// Parses mpris.zig's decimal-seconds position ("211.716851", or a bare
 /// integer) into integer microseconds, or -1 when malformed. Integer math
 /// only — no float parsing.
 fn parseMprisPos(s: []const u8) i64 {
@@ -8568,7 +8738,7 @@ fn parseMprisPos(s: []const u8) i64 {
 /// into `buf`. Hand-rolled integer parsing (assumes exactly the two decimal
 /// places wpctl always prints) rather than std.fmt.parseFloat, to sidestep
 /// yet another moving-target stdlib API.
-/// Turns MPRIS_SCRIPT's "STATUS|ARTIST - TITLE" into "STATUS ARTIST -
+/// Turns mpris.zig's "STATUS|ARTIST - TITLE" into "STATUS ARTIST -
 /// TITLE" for display (drawMpris uppercases it at draw time).
 /// Encodes one codepoint as UTF-8 into `out` (needs >= 4 bytes), returning
 /// how many bytes were written. Zig's `\u{}` string escape only works for
@@ -13106,7 +13276,10 @@ fn barMovesOnItsOwn(b: *const Bar) bool {
 /// that moves on its own. Read-only; with every bar false (and nothing
 /// global pending) the tick stops and an idle bar wakes for nothing.
 fn barAnimating(b: *const Bar) bool {
-    if (b.autohide_grace > 0 or b.mode_morph_active or b.popup != null) return true;
+    const unseen = b.pacer.unseen(monoNowMs());
+    if (b.autohide_grace > 0 or b.mode_morph_active) return true;
+    // An OSD times out on this tick; a panel only moves for someone looking.
+    if (b.popup) |pm| if (isOsd(pm.kind) or !unseen) return true;
     const drawer_target: f32 = if (b.drawer_expanded) 1.0 else 0.0;
     if (b.drawer_anim != drawer_target) return true;
     var hi: usize = 0;
@@ -13114,7 +13287,7 @@ fn barAnimating(b: *const Bar) bool {
         const target: f32 = if (b.click_regions.hovered == hi) 1.0 else 0.0;
         if (b.click_regions.hover[hi] != target) return true;
     }
-    return barMovesOnItsOwn(b);
+    return !unseen and barMovesOnItsOwn(b);
 }
 
 fn animTickWanted(bars_slice: []const Bar) bool {
@@ -13206,6 +13379,32 @@ fn barBufferReleased(p: *anyopaque) void {
 // Run: zig test src/main.zig -lc -fllvm -flld <bar link flags below>
 // ---------------------------------------------------------------------
 
+test "watch stream: repeats are dropped, split and queued announcements come out whole" {
+    const t = std.testing;
+    const S = struct {
+        fn feed(st: *WatchStream, bytes: []const u8) WatchStream.Event {
+            @memcpy(st.buf[st.len..][0..bytes.len], bytes);
+            return st.added(bytes.len);
+        }
+    };
+    var st: WatchStream = .{};
+    try t.expectEqualStrings("one", S.feed(&st, "one\n").changed);
+    try t.expect(S.feed(&st, "one\n") == .same);
+    try t.expect(S.feed(&st, "one\none\n") == .same);
+    try t.expect(S.feed(&st, "tw") == .none);
+    try t.expectEqualStrings("two", S.feed(&st, "o\n").changed);
+    // Two queued: the newest counts, even when it equals the last one seen.
+    try t.expectEqualStrings("three", S.feed(&st, "two\nthree\n").changed);
+    // A whole one plus the start of the next: the newest state is on its way.
+    try t.expect(S.feed(&st, "four\nfi") == .none);
+    try t.expectEqualStrings("five", S.feed(&st, "ve\n").changed);
+    // Longer than the buffer: the caller asks Mango instead.
+    @memset(&st.buf, 'x');
+    st.len = 0;
+    try t.expect(st.added(st.buf.len) == .lost);
+    try t.expectEqualStrings("five", S.feed(&st, "five\n").changed);
+}
+
 test "cava: redraw only on changed values, at most every 33 ms" {
     const t = std.testing;
     var st = CavaState{};
@@ -13226,69 +13425,19 @@ test "cava: redraw only on changed values, at most every 33 ms" {
     try t.expect(!cavaGate(&st, 5000)); // then silence: nothing more
 }
 
-/// Runs MPRIS_SCRIPT with a stand-in `playerctl` shell function (players
-/// from $PL, each one's status from $ST_<name>) and returns its output.
-fn testRunMprisScript(env: [*:null]const ?[*:0]const u8, out: []u8) ![]const u8 {
-    const fake =
-        \\playerctl() {
-        \\  case "$1" in
-        \\  -l) for q in $PL; do echo "$q"; done ;;
-        \\  -a) for q in $PL; do eval "echo \$ST_$q"; done ;;
-        \\  -p) p=$2; shift 2
-        \\      case "$1" in
-        \\      metadata) if [ "$2" = --format ]; then eval "printf '%s|A - T\n' \"\$ST_$p\""; else echo 200000000; fi ;;
-        \\      position) echo 1.5 ;;
-        \\      esac ;;
-        \\  esac
-        \\}
-        \\
-    ;
-    const script = fake ++ MPRIS_SCRIPT;
-    var argv = [_:null]?[*:0]const u8{ "sh", "-c", script, null };
-    var fds: [2]posix.fd_t = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), std.c.pipe(&fds));
-    const pid = spawn.forkChild(.owned);
-    if (pid == 0) {
-        _ = std.c.dup2(fds[1], 1);
-        _ = posix.system.close(fds[0]);
-        _ = posix.system.close(fds[1]);
-        _ = std.c.execve("/bin/sh", &argv, env);
-        std.c._exit(127);
-    }
-    _ = posix.system.close(fds[1]);
-    defer _ = posix.system.close(fds[0]);
-    var len: usize = 0;
-    while (len < out.len) {
-        const n = try posix.read(fds[0], out[len..]);
-        if (n == 0) break;
-        len += n;
-    }
-    _ = std.c.waitpid(pid, null, 0);
-    return out[0..len];
+test {
+    _ = mpris_mod; // its tests run with the bar's
 }
 
 test "cava idle-stop: any MPRIS player Playing keeps it, 10 s of none stops it" {
     const t = std.testing;
-    // What the bar sees from the mpris fetch.
+    // What the bar sees from mpris.zig.
     try t.expect(mprisAnyPlaying("spotify|Playing|A - T\n1.5|200000000"));
     try t.expect(!mprisAnyPlaying("spotify|Paused|A - T\n1.5|200000000"));
     try t.expect(mprisAnyPlaying("spotify|Paused|A - T\n1.5|200000000\nplaying"));
     try t.expect(!mprisAnyPlaying(""));
     try t.expect(!mprisAnyPlaying("x|Playing")); // a status needs its track field
     try t.expect(!mprisAnyPlaying("odd|Paused|Playing| - title\n|")); // "Playing" inside the title
-
-    // The real script, with a stand-in playerctl.
-    var out: [256]u8 = undefined;
-    var paused_then_playing = [_:null]?[*:0]const u8{ "PL=a b", "ST_a=Paused", "ST_b=Playing", "PATH=/usr/bin:/bin", null };
-    const mixed = try testRunMprisScript(&paused_then_playing, &out);
-    try t.expectEqualStrings("a|Paused|A - T\n1.5|200000000\nplaying", mixed);
-    try t.expect(mprisAnyPlaying(mixed));
-    var playing = [_:null]?[*:0]const u8{ "PL=a", "ST_a=Playing", "PATH=/usr/bin:/bin", null };
-    try t.expectEqualStrings("a|Playing|A - T\n1.5|200000000", try testRunMprisScript(&playing, &out));
-    var paused = [_:null]?[*:0]const u8{ "PL=a b", "ST_a=Paused", "ST_b=Stopped", "PATH=/usr/bin:/bin", null };
-    try t.expect(!mprisAnyPlaying(try testRunMprisScript(&paused, &out)));
-    var stopped = [_:null]?[*:0]const u8{ "PL=a", "ST_a=Stopped", "PATH=/usr/bin:/bin", null };
-    try t.expectEqualStrings("", try testRunMprisScript(&stopped, &out));
 
     // The rule: only while wanted, and until 10 s after the last Playing.
     try t.expect(cavaShouldRun(true, 100, 100));
