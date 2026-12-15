@@ -1136,6 +1136,20 @@ def ansi(h, bold=False):
 
 
 FASTFETCH_OS_MODULES = ("os", "kernel", "packages", "shell")
+# Perihelion Linux's own fastfetch (the ISO's default) fixes the Fedora logo's
+# colors: the ring in the theme's pastel blue (Catppuccin Macchiato's blue,
+# #8aadf4) and the F in white, so the logo stays the distro's mark whatever
+# accents the wallpaper picks (a mauve accent turned the ring pink). Those
+# exact colors are kept here; any other logo "color" line is an older
+# version of this script's own output and is removed.
+FASTFETCH_LOGO_COLORS = ("38;2;138;173;244", "38;2;255;255;255")
+_FF_LOGO_COLOR = r'\n[ \t]*"color": \{ "1": "([^"]*)", "2": "([^"]*)" \}'
+
+
+def _drop_theme_logo_color(m):
+    return m.group(0) if (m.group(1), m.group(2)) == FASTFETCH_LOGO_COLORS else ""
+
+
 FASTFETCH_NOTE = f"// {MARKER}: these colors follow the wallpaper; delete this line to keep your own"
 
 
@@ -1153,11 +1167,14 @@ def update_fastfetch(path, t, default_path):
     if cur is None:
         return False
     default = read(default_path) if default_path else None
-    if MARKER not in cur and cur != default and "38;2;" not in cur:
+    # Perihelion's own logo colors are not 24-bit section colors: leave them
+    # out when deciding whether this file is still the terminal-color layout.
+    probe = cur.replace('"1": "%s", "2": "%s"' % FASTFETCH_LOGO_COLORS, "")
+    if MARKER not in cur and cur != default and "38;2;" not in probe:
         return False
-    if "38;2;" not in cur and cur == default:
+    if "38;2;" not in probe and cur == default:
         return False  # already the terminal-color layout
-    new = re.sub(r'\n[ \t]*"color": \{ "1": "[^"]*", "2": "[^"]*" \}', "", cur)
+    new = re.sub(_FF_LOGO_COLOR, _drop_theme_logo_color, cur)
     new = re.sub(r'(?m)^([ \t]*"padding": \{[^}]*\}),(\s*\n[ \t]*\})', r"\1\2", new)
     new = re.sub(r',\n[ \t]*"color": \{ "title": "[^"]*", "output": "[^"]*", "separator": "[^"]*" \}', "", new)
     start = new.find('"modules"')
