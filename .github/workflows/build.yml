@@ -251,6 +251,8 @@ jobs:
             "$qmlformat" "$f" >/dev/null || { echo "QML syntax error in $f"; exit 1; }
           done
           echo "QML OK"
+      - name: Pointer and keyboard follow the seat (mouse unplugged and back)
+        run: tests/seat-hotplug.sh
       - name: Test the app drawer's icon theme lookup
         run: |
           command -v node >/dev/null || dnf5 install -y --setopt=install_weak_deps=False nodejs
