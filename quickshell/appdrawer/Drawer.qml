@@ -179,6 +179,12 @@ PanelWindow {
             tracer.reset()
         }
         AppModel.refresh()
+        // Apps installed since this daemon started can sit in folders its
+        // watcher never saw (a Flatpak's first install creates them): the
+        // launcher compares what is installed with what the daemon started
+        // with and, if it differs, restarts the daemon and opens the drawer
+        // again. A no-op in the usual case (about 10 ms, nothing shown).
+        Quickshell.execDetached(["appdrawer", "check-apps"])
         resetSearch()
         win.open = true
         win.visible = true
