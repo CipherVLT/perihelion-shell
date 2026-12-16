@@ -743,6 +743,13 @@ const Globals = struct {
     seat: ?*wl.Seat = null,
     seat_has_pointer: bool = false,
     seat_has_keyboard: bool = false,
+    /// The seat's wl_pointer / wl_keyboard while it has them (syncSeat):
+    /// the compositor drops a capability when its last device goes
+    /// (unplugged, a USB reset) and the old object is dead from then on.
+    pointer: ?*wl.Pointer = null,
+    keyboard: ?*wl.Keyboard = null,
+    /// Where input goes; set once the desktop surfaces exist.
+    host: ?*Host = null,
     /// Outputs + their wl_output.name (v4) — the names tie hyprctl's JSON
     /// ("focused monitor") to a real wl_output for screencopy/layer mapping.
     outputs: overview_mod.OutputSet = .{},
@@ -782,9 +789,78 @@ fn seatListener(_: *wl.Seat, event: wl.Seat.Event, globals: *Globals) void {
         .capabilities => |caps| {
             globals.seat_has_pointer = caps.capabilities.pointer;
             globals.seat_has_keyboard = caps.capabilities.keyboard;
+            syncSeat(globals);
         },
         .name => {},
     }
+}
+
+/// Holds a wl_pointer / wl_keyboard exactly while the seat has them.
+/// wlroots compositors (Mango) remove a capability when its last device
+/// goes away, and every client's object for it turns inert for good; a
+/// mouse or keyboard that comes back (or turns up after startup, a slow
+/// USB device on a cold boot) needs a new one. Same pattern as the lock
+/// screen's keyboard and the bar's pointer.
+fn syncSeat(globals: *Globals) void {
+    const seat = globals.seat orelse return;
+    const host = globals.host orelse return;
+    if (globals.seat_has_pointer and globals.pointer == null) {
+        if (seat.getPointer()) |p| {
+            p.setListener(*Host, pointerListener, host);
+            globals.pointer = p;
+            logging.warn("pointer: seat has a pointer again, listening", .{});
+        } else |err| logging.err("wl_seat.get_pointer failed: {}", .{err});
+    } else if (!globals.seat_has_pointer) {
+        if (globals.pointer) |p| {
+            pointerLost(host);
+            p.release();
+            globals.pointer = null;
+            logging.warn("pointer: seat lost its pointer (device removed), released", .{});
+        }
+    }
+    // Keyboard exists purely for modifier state (Ctrl+drag) and note
+    // editing; it gets focus on_demand when a card is clicked.
+    if (globals.seat_has_keyboard and globals.keyboard == null) {
+        if (seat.getKeyboard()) |kb| {
+            kb.setListener(*Host, keyboardListener, host);
+            globals.keyboard = kb;
+        } else |err| logging.err("wl_seat.get_keyboard failed: {}", .{err});
+    } else if (!globals.seat_has_keyboard) {
+        if (globals.keyboard) |kb| {
+            // No key release will arrive: forget held modifiers and repeat.
+            host.ctrl_down = false;
+            host.alt_down = false;
+            host.pending_right = null;
+            host.repeat_key = null;
+            kb.release();
+            globals.keyboard = null;
+            logging.warn("keyboard: seat lost its keyboard (device removed), released", .{});
+        }
+    }
+}
+
+/// The seat lost its pointer: no release or leave will come for what was
+/// under it. Settle a card drag or resize where it is (saved, as a release
+/// would), forget an armed click, and clear hover on every surface.
+fn pointerLost(host: *Host) void {
+    host.left_down = false;
+    if (host.drag_index != null) endDrag(host);
+    if (host.resize_index != null) endResize(host);
+    host.press_index = null;
+    if (host.pointer_over_gl) {
+        host.pointer_over_gl = false;
+        if (host.glance) |gl| gl.leave();
+    }
+    if (host.pointer_over_ov) {
+        host.pointer_over_ov = false;
+        if (host.overview) |ov| ov.leave();
+    }
+    host.pointer_desktop = null;
+    if (host.hovered_index != null) {
+        host.hovered_index = null;
+        markAllDirty(host);
+    }
+    _ = iconsPointerChanged(host, false);
 }
 
 const Desktop = struct {
@@ -2861,21 +2937,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
     if (host.desktop_count == 0) return error.NoSurfaceCreated;
 
-    const pointer: ?*wl.Pointer = if (globals.seat) |seat|
-        (if (globals.seat_has_pointer) seat.getPointer() catch null else null)
-    else
-        null;
-    defer if (pointer) |p| p.release();
-    if (pointer) |p| p.setListener(*Host, pointerListener, &host);
-
-    // Keyboard exists purely for modifier state (Ctrl+drag); it gets focus
-    // on_demand when a card is clicked.
-    const keyboard: ?*wl.Keyboard = if (globals.seat) |seat|
-        (if (globals.seat_has_keyboard) seat.getKeyboard() catch null else null)
-    else
-        null;
-    defer if (keyboard) |kb| kb.release();
-    if (keyboard) |kb| kb.setListener(*Host, keyboardListener, &host);
+    // Pointer and keyboard follow the seat from here on (syncSeat): a mouse
+    // or keyboard unplugged and plugged back in keeps working.
+    globals.host = &host;
+    syncSeat(&globals);
+    defer if (globals.pointer) |p| p.release();
+    defer if (globals.keyboard) |kb| kb.release();
 
     g_selftest = getenv("PERIHELIONBAR_SELFTEST") != null;
     if (g_selftest) logging.warn("selftest: PERIHELIONBAR_SELFTEST set — note1 will be driven at startup", .{});

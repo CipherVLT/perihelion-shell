@@ -6197,6 +6197,14 @@ const Globals = struct {
     output_count: usize = 0,
     seat: ?*wl.Seat = null,
     seat_has_pointer: bool = false,
+    /// The seat's wl_pointer while it has one (syncSeatPointer). Not fixed
+    /// for the process's life: the compositor drops the pointer capability
+    /// when the last mouse goes (unplugged, or a USB reset) and adds it back
+    /// when one returns, and the old wl_pointer is dead from then on.
+    pointer: ?*wl.Pointer = null,
+    /// Where pointer events go; set once the bars exist. Until then a
+    /// capabilities event only records seat_has_pointer.
+    router: ?*BarRouter = null,
     wm_base: ?*xdg.WmBase = null, // needed for xdg_popup (the DBusMenu context menu surface)
 };
 
@@ -6816,12 +6824,12 @@ fn realMain() !void {
     // pointerListener's doc comment for why a single wl_pointer object must
     // route to multiple bars rather than each bar getting its own.
     var bar_router = BarRouter{ .bars = bars[0..bar_count] };
-    const pointer: ?*wl.Pointer = if (globals.seat) |seat|
-        (if (globals.seat_has_pointer) seat.getPointer() catch null else null)
-    else
-        null;
-    defer if (pointer) |p| p.release();
-    if (pointer) |p| p.setListener(*BarRouter, pointerListener, &bar_router);
+    globals.router = &bar_router;
+    // From here on seatListener keeps the pointer in step with the seat: a
+    // mouse that appears after startup (a slow USB mouse on a cold boot) or
+    // comes back after being unplugged gets a new wl_pointer.
+    syncSeatPointer(&globals);
+    defer if (globals.pointer) |p| p.release();
 
     // Anchor every bar to the configured edge and stretch full width (0 =
     // "as wide as the output"). Reserve the height (+ side margins) so
@@ -12079,8 +12087,39 @@ fn wmBaseListener(wm_base: *xdg.WmBase, event: xdg.WmBase.Event, _: *Globals) vo
 
 fn seatListener(_: *wl.Seat, event: wl.Seat.Event, globals: *Globals) void {
     switch (event) {
-        .capabilities => |caps| globals.seat_has_pointer = caps.capabilities.pointer,
+        .capabilities => |caps| {
+            globals.seat_has_pointer = caps.capabilities.pointer;
+            syncSeatPointer(globals);
+        },
         .name => {},
+    }
+}
+
+/// Holds a wl_pointer exactly while the seat has the pointer capability.
+/// wlroots compositors (Mango) remove the capability when the last pointer
+/// device goes away: the focused surface gets a leave and every client's
+/// wl_pointer turns inert for good. A client that keeps the old object
+/// never sees another click (the dock went dead after a mouse was moved to
+/// another USB port). Same pattern as the lock screen's keyboard.
+fn syncSeatPointer(globals: *Globals) void {
+    const seat = globals.seat orelse return;
+    const router = globals.router orelse return;
+    if (globals.seat_has_pointer) {
+        if (globals.pointer != null) return;
+        const p = seat.getPointer() catch |err| {
+            logging.err("wl_seat.get_pointer failed: {}", .{err});
+            return;
+        };
+        p.setListener(*BarRouter, pointerListener, router);
+        globals.pointer = p;
+        logging.warn("pointer: seat has a pointer again, listening", .{});
+    } else if (globals.pointer) |p| {
+        // Normally the leave already arrived; if not, settle the same state
+        // (hover, an armed launcher press or drag) as a leave would.
+        pointerLeft(router);
+        p.release();
+        globals.pointer = null;
+        logging.warn("pointer: seat lost its pointer (device removed), released", .{});
     }
 }
 
@@ -12113,6 +12152,51 @@ const BarRouter = struct {
     bars: []Bar,
     current: ?usize = null,
 };
+
+/// The pointer left whichever bar surface it was over: hover fades out, an
+/// armed launcher press is forgotten and a launcher drag is cancelled. Also
+/// run when the seat loses its pointer (syncSeatPointer), so no press or drag
+/// stays armed waiting for a release that will never come.
+fn pointerLeft(router: *BarRouter) void {
+    const bar = &router.bars[router.current orelse return];
+    // Start the hide grace period (autohideHide fires it from the
+    // scroll tick). A re-enter before it lapses cancels it — see
+    // the enter handler in pointerListener.
+    if (current_config.appearance.auto_hide and !bar.autohide_hidden) {
+        bar.autohide_grace = AUTOHIDE_GRACE_TICKS;
+    }
+    if (bar.pointer_over_popup) {
+        if (bar.popup) |*pm| {
+            pm.pointer_x = -1;
+            pm.pointer_y = -1;
+            pm.hovered_row = null; // tick fades the row out from here
+            drawPopup(bar) catch {};
+        }
+    } else {
+        bar.pointer_x = -1;
+        bar.pointer_y = -1;
+        bar.click_regions.hovered = null; // tick fades the pill out
+        // A drag that leaves the bar is a cancelled drop: forget the
+        // press and snap the live order back to config.json (no
+        // release will arrive — without a grab it goes to whatever
+        // surface is under the pointer instead).
+        if (bar.launch_press_li != null) {
+            bar.launch_press_li = null;
+            if (bar.launch_dragging) {
+                bar.launch_dragging = false;
+                resetLauncherViewOrder();
+            }
+        }
+        drawAndCommit(bar) catch |err| { // first fade-out frame
+            logging.err("draw failed: {}", .{err});
+        };
+    }
+    // The pointer just left the only surface we knew it was over —
+    // Wayland always sends leave for the old surface before enter
+    // for a new one, so there's no "which bar is it now" to track
+    // until the next .enter arrives.
+    router.current = null;
+}
 
 fn pointerListener(_: *wl.Pointer, event: wl.Pointer.Event, router: *BarRouter) void {
     switch (event) {
@@ -12158,46 +12242,7 @@ fn pointerListener(_: *wl.Pointer, event: wl.Pointer.Event, router: *BarRouter) 
                 };
             }
         },
-        .leave => {
-            const bar = &router.bars[router.current orelse return];
-            // Start the hide grace period (autohideHide fires it from the
-            // scroll tick). A re-enter before it lapses cancels it — see
-            // the enter handler above.
-            if (current_config.appearance.auto_hide and !bar.autohide_hidden) {
-                bar.autohide_grace = AUTOHIDE_GRACE_TICKS;
-            }
-            if (bar.pointer_over_popup) {
-                if (bar.popup) |*pm| {
-                    pm.pointer_x = -1;
-                    pm.pointer_y = -1;
-                    pm.hovered_row = null; // tick fades the row out from here
-                    drawPopup(bar) catch {};
-                }
-            } else {
-                bar.pointer_x = -1;
-                bar.pointer_y = -1;
-                bar.click_regions.hovered = null; // tick fades the pill out
-                // A drag that leaves the bar is a cancelled drop: forget the
-                // press and snap the live order back to config.json (no
-                // release will arrive — without a grab it goes to whatever
-                // surface is under the pointer instead).
-                if (bar.launch_press_li != null) {
-                    bar.launch_press_li = null;
-                    if (bar.launch_dragging) {
-                        bar.launch_dragging = false;
-                        resetLauncherViewOrder();
-                    }
-                }
-                drawAndCommit(bar) catch |err| { // first fade-out frame
-                    logging.err("draw failed: {}", .{err});
-                };
-            }
-            // The pointer just left the only surface we knew it was over —
-            // Wayland always sends leave for the old surface before enter
-            // for a new one, so there's no "which bar is it now" to track
-            // until the next .enter arrives.
-            router.current = null;
-        },
+        .leave => pointerLeft(router),
         .motion => |e| {
             const bar = &router.bars[router.current orelse return];
             if (bar.pointer_over_popup) {
