@@ -8811,10 +8811,10 @@ fn overFxPixel(dst: u32, rgb: u32, a: f32) u32 {
     const sr = ((rgb >> 16) & 0xFF) * a8 / 255;
     const sg = ((rgb >> 8) & 0xFF) * a8 / 255;
     const sb = (rgb & 0xFF) * a8 / 255;
-    const r = @min(255, sr + ((dst >> 16) & 0xFF) * inv / 255);
-    const g = @min(255, sg + ((dst >> 8) & 0xFF) * inv / 255);
-    const b = @min(255, sb + (dst & 0xFF) * inv / 255);
-    const al = @min(255, a8 + ((dst >> 24) & 0xFF) * inv / 255);
+    const r: u32 = @min(255, sr + ((dst >> 16) & 0xFF) * inv / 255);
+    const g: u32 = @min(255, sg + ((dst >> 8) & 0xFF) * inv / 255);
+    const b: u32 = @min(255, sb + (dst & 0xFF) * inv / 255);
+    const al: u32 = @min(255, a8 + ((dst >> 24) & 0xFF) * inv / 255);
     return (al << 24) | (r << 16) | (g << 8) | b;
 }
 
