@@ -8800,25 +8800,48 @@ fn fxHash01(i: i64) f32 {
     return @as(f32, @floatFromInt((h >> 8) & 0xFFFF)) / 65535.0;
 }
 
-/// One effect pixel, clipped to the effect rect. The caller owns the bounds;
-/// out-of-shape pixels (rounded pill corners) simply don't get drawn.
-fn putFxPixel(pixels: [*]u32, buf_width: u32, buf_height: u32, x: i64, y: i64, x0: i64, x1: i64, yT: i64, yB: i64, rgb: u32) void {
+/// `rgb` laid over `dst` at opacity `a` (0..1), "over" in the buffer's
+/// premultiplied convention: the source is scaled by `a`, the destination by
+/// what is left, alpha included. On an opaque pixel this is exactly the old
+/// lerp toward `rgb`; on the glass bar (bg_opacity < 100) the result stays
+/// see-through instead of becoming a solid patch of the opaque bar color.
+fn overFxPixel(dst: u32, rgb: u32, a: f32) u32 {
+    const a8: u32 = @intFromFloat(@round(std.math.clamp(a, 0.0, 1.0) * 255.0));
+    const inv: u32 = 255 - a8;
+    const sr = ((rgb >> 16) & 0xFF) * a8 / 255;
+    const sg = ((rgb >> 8) & 0xFF) * a8 / 255;
+    const sb = (rgb & 0xFF) * a8 / 255;
+    const r: u32 = @min(255, sr + ((dst >> 16) & 0xFF) * inv / 255);
+    const g: u32 = @min(255, sg + ((dst >> 8) & 0xFF) * inv / 255);
+    const b: u32 = @min(255, sb + (dst & 0xFF) * inv / 255);
+    const al: u32 = @min(255, a8 + ((dst >> 24) & 0xFF) * inv / 255);
+    return (al << 24) | (r << 16) | (g << 8) | b;
+}
+
+/// One effect pixel, clipped to the effect rect: `rgb` blended over what the
+/// bar already painted there at opacity `a` (see overFxPixel). The caller owns
+/// the bounds; out-of-shape pixels (rounded pill corners) simply don't get
+/// drawn.
+fn putFxPixel(pixels: [*]u32, buf_width: u32, buf_height: u32, x: i64, y: i64, x0: i64, x1: i64, yT: i64, yB: i64, rgb: u32, a: f32) void {
     if (x < x0 or x >= x1 or y < yT or y >= yB) return;
     if (x < 0 or y < 0) return;
     const ux: usize = @intCast(x);
     const uy: usize = @intCast(y);
     if (ux >= buf_width or uy >= buf_height) return;
-    pixels[uy * buf_width + ux] = rgb;
+    const i = uy * buf_width + ux;
+    pixels[i] = overFxPixel(pixels[i], rgb, a);
 }
 
 /// Hover overlay for the weather module: condition particles inside
 /// [x0,x1) at the pill band, driven by the free-running frame clock (no
 /// per-bar animation state — the tick's redraw gate keeps frames coming
-/// while hovered). `interior` is the pill fill to nest into (pillFillColor
-/// when pills are on, bar bg otherwise) and `tint` the condition color;
-/// both come from the caller, so this function reads no theme globals and
-/// tests can render it into a scratch buffer (see the smoke test below).
-fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i64, kind: WeatherFx, frame: u32, interior: u32, tint: u32) void {
+/// while hovered). `tint` is the condition color, from the caller, so this
+/// function reads no theme globals and tests can render it into a scratch
+/// buffer (see the smoke test below). Every effect is blended over what is
+/// already in the buffer, never written over it: the bar and its pills can
+/// be translucent glass, and an opaque write there shows as a solid streak
+/// (the "black line" the sun's shine sweep used to leave across the module).
+fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i64, kind: WeatherFx, frame: u32, tint: u32) void {
     if (kind == .none) return;
     const w = x1 - x0;
     if (w <= 0) return;
@@ -8837,10 +8860,11 @@ fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i
             while (i < 10) : (i += 1) {
                 const fx = x0 + @as(i64, @intFromFloat(fxHash01(i * 2 + 1) * fw));
                 const fy = yT + @mod(fi * 3 + @divTrunc(i * H, 10), H);
-                const col = lerpColor(interior, tint, 0.55);
-                putFxPixel(pixels, buf_width, buf_height, fx, fy, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, fx, fy + 1, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, fx, fy + 2, x0, x1, yT, yB, col);
+                const col: u32 = tint;
+                const col_a: f32 = 0.55;
+                putFxPixel(pixels, buf_width, buf_height, fx, fy, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, fx, fy + 1, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, fx, fy + 2, x0, x1, yT, yB, col, col_a);
             }
         },
         .snow => {
@@ -8849,7 +8873,7 @@ fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i
                 const fy = yT + @mod(@divTrunc(fi, 2) + @divTrunc(i * H, 9), H);
                 const sway = @round(1.5 * std.math.sin(@as(f32, @floatFromInt(fi)) * 0.08 + @as(f32, @floatFromInt(i)) * 1.7));
                 const fx = x0 + @as(i64, @intFromFloat(fxHash01(i * 2 + 3) * fw)) + @as(i64, @intFromFloat(sway));
-                putFxPixel(pixels, buf_width, buf_height, fx, fy, x0, x1, yT, yB, lerpColor(interior, 0xFFFFFFFF, 0.7));
+                putFxPixel(pixels, buf_width, buf_height, fx, fy, x0, x1, yT, yB, 0xFFFFFFFF, 0.7);
             }
         },
         .storm => {
@@ -8857,18 +8881,20 @@ fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i
             while (i < 7) : (i += 1) {
                 const fx = x0 + @as(i64, @intFromFloat(fxHash01(i * 2 + 1) * fw));
                 const fy = yT + @mod(fi * 3 + @divTrunc(i * H, 7), H);
-                const col = lerpColor(interior, tint, 0.55);
-                putFxPixel(pixels, buf_width, buf_height, fx, fy, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, fx, fy + 1, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, fx, fy + 2, x0, x1, yT, yB, col);
+                const col: u32 = tint;
+                const col_a: f32 = 0.55;
+                putFxPixel(pixels, buf_width, buf_height, fx, fy, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, fx, fy + 1, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, fx, fy + 2, x0, x1, yT, yB, col, col_a);
             }
             if (@mod(fi, 110) < 5) {
-                const flash = lerpColor(interior, 0xFFFFFFFF, 0.22);
+                const flash: u32 = 0xFFFFFFFF;
+                const flash_a: f32 = 0.22;
                 var yy = yT;
                 while (yy < yB) : (yy += 1) {
                     var xx = x0;
                     while (xx < x1) : (xx += 1) {
-                        putFxPixel(pixels, buf_width, buf_height, xx, yy, x0, x1, yT, yB, flash);
+                        putFxPixel(pixels, buf_width, buf_height, xx, yy, x0, x1, yT, yB, flash, flash_a);
                     }
                 }
             }
@@ -8879,10 +8905,11 @@ fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i
             var yy = sy - 1;
             while (yy <= sy + 1) : (yy += 1) {
                 const d: f32 = @floatFromInt(@abs(yy - sy));
-                const col = lerpColor(interior, 0xFFFFE9A8, 0.18 * (1.0 - d / 2.0));
+                const col: u32 = 0xFFFFE9A8;
+                const col_a: f32 = 0.18 * (1.0 - d / 2.0);
                 var xx = x0;
                 while (xx < x1) : (xx += 1) {
-                    putFxPixel(pixels, buf_width, buf_height, xx, yy, x0, x1, yT, yB, col);
+                    putFxPixel(pixels, buf_width, buf_height, xx, yy, x0, x1, yT, yB, col, col_a);
                 }
             }
         },
@@ -8891,24 +8918,26 @@ fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i
             while (i < 3) : (i += 1) {
                 const px = x0 + @mod(fi + i * @divTrunc(w, 3), w);
                 const py = yT + @as(i64, @intFromFloat(fxHash01(i * 2 + 5) * fh));
-                const col = lerpColor(interior, 0xFFFFFFFF, 0.22);
-                putFxPixel(pixels, buf_width, buf_height, px, py, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, px + 1, py, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, px + 2, py, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, px, py + 1, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, px + 1, py + 1, x0, x1, yT, yB, col);
-                putFxPixel(pixels, buf_width, buf_height, px + 2, py + 1, x0, x1, yT, yB, col);
+                const col: u32 = 0xFFFFFFFF;
+                const col_a: f32 = 0.22;
+                putFxPixel(pixels, buf_width, buf_height, px, py, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, px + 1, py, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, px + 2, py, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, px, py + 1, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, px + 1, py + 1, x0, x1, yT, yB, col, col_a);
+                putFxPixel(pixels, buf_width, buf_height, px + 2, py + 1, x0, x1, yT, yB, col, col_a);
             }
         },
         .fog => {
             var r: i64 = 0;
             while (r < 2) : (r += 1) {
                 const ly = yT + @divTrunc((r + 1) * H, 3);
-                const col = lerpColor(interior, tint, 0.2);
+                const col: u32 = tint;
+                const col_a: f32 = 0.2;
                 var xx = x0;
                 while (xx < x1) : (xx += 1) {
                     if (@mod(xx + fi * 2 + r * 6, 12) < 7) {
-                        putFxPixel(pixels, buf_width, buf_height, xx, ly, x0, x1, yT, yB, col);
+                        putFxPixel(pixels, buf_width, buf_height, xx, ly, x0, x1, yT, yB, col, col_a);
                     }
                 }
             }
@@ -8918,10 +8947,11 @@ fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i
             while (i < 5) : (i += 1) {
                 const wy = yT + @as(i64, @intFromFloat(fxHash01(i * 2 + 7) * fh));
                 const sx = x0 + @mod(i * @divTrunc(w, 5) - fi * 4, w);
-                const col = lerpColor(interior, tint, 0.3);
+                const col: u32 = tint;
+                const col_a: f32 = 0.3;
                 var k: i64 = 0;
                 while (k < 5) : (k += 1) {
-                    putFxPixel(pixels, buf_width, buf_height, sx + k, wy, x0, x1, yT, yB, col);
+                    putFxPixel(pixels, buf_width, buf_height, sx + k, wy, x0, x1, yT, yB, col, col_a);
                 }
             }
         },
@@ -11805,11 +11835,10 @@ fn drawRightGroup(
                         drawModulePill(pixels, buf_width, buf_height, rs - 4, cell.content_end + 4, 0.0);
                     }
                     // Condition fx overlay (behind the glyphs): plays while
-                    // hovered, frozen otherwise. Interior nests in the pill
-                    // fill exactly (see drawWeatherFx).
+                    // hovered, frozen otherwise. Blended over whatever the
+                    // bar and pill painted, so glass stays glass.
                     if (weatherHovered(bar)) {
-                        const interior = if (current_config.appearance.module_pills) pillFillColor() else current_config.appearance.bg_color;
-                        drawWeatherFx(pixels, buf_width, buf_height, rs - 4, cell.content_end + 4, bar.weather.fx(), hover_frame, interior, icon_col);
+                        drawWeatherFx(pixels, buf_width, buf_height, rs - 4, cell.content_end + 4, bar.weather.fx(), hover_frame, icon_col);
                     }
                     var x0 = rs;
                     if (lay) |l| {
@@ -13805,7 +13834,7 @@ test "weather fx mapping and render" {
     // Render smoke: rain lights pixels inside its rect and only there; the
     // none kind leaves the buffer untouched.
     var buf: [40 * 200]u32 = @as([40 * 200]u32, @splat(0xFF101010));
-    drawWeatherFx(&buf, 200, 40, 10, 190, .rain, 7, 0xFF101010, 0xFF4AA8FF);
+    drawWeatherFx(&buf, 200, 40, 10, 190, .rain, 7, 0xFF4AA8FF);
     var lit: usize = 0;
     var leaked: usize = 0;
     var yy: usize = 0;
@@ -13821,8 +13850,58 @@ test "weather fx mapping and render" {
     try t.expect(lit > 5);
     try t.expectEqual(@as(usize, 0), leaked);
     var buf2: [40 * 200]u32 = @as([40 * 200]u32, @splat(0xFF101010));
-    drawWeatherFx(&buf2, 200, 40, 10, 190, .none, 7, 0xFF101010, 0xFF4AA8FF);
+    drawWeatherFx(&buf2, 200, 40, 10, 190, .none, 7, 0xFF4AA8FF);
     for (buf2) |px| try t.expectEqual(@as(u32, 0xFF101010), px);
+}
+
+test "weather fx stays see-through on the glass bar" {
+    // Regression: hovering the weather module on a translucent bar used to
+    // leave a solid dark streak (the sun's shine sweep) because the effects
+    // overwrote pixels with an opaque color built from the bar's opaque
+    // bg_color. Every effect must now blend over the premultiplied glass
+    // fill: alpha stays below 255 and no channel gets darker.
+    const t = std.testing;
+    const glass = premulPct(0x1E1E2E, 40);
+    const kinds = [_]WeatherFx{ .rain, .snow, .storm, .clear, .cloud, .fog, .wind };
+    for (kinds) |kind| {
+        var frame: u32 = 0;
+        while (frame < 240) : (frame += 7) {
+            var buf: [40 * 200]u32 = @as([40 * 200]u32, @splat(glass));
+            drawWeatherFx(&buf, 200, 40, 10, 190, kind, frame, 0xFF4AA8FF);
+            for (buf) |px| {
+                if (px == glass) continue;
+                const a = px >> 24;
+                try t.expect(a >= (glass >> 24) and a < 255);
+                // Premultiplied: no channel may exceed alpha...
+                try t.expect(((px >> 16) & 0xFF) <= a and ((px >> 8) & 0xFF) <= a and (px & 0xFF) <= a);
+                // ...and the highlights only ever lighten the glass.
+                try t.expect(((px >> 16) & 0xFF) >= ((glass >> 16) & 0xFF));
+                try t.expect(((px >> 8) & 0xFF) >= ((glass >> 8) & 0xFF));
+                try t.expect((px & 0xFF) >= (glass & 0xFF));
+            }
+        }
+    }
+    // The sweep itself (sun) does reach the glass, so the check above is not
+    // vacuous.
+    var sun: [40 * 200]u32 = @as([40 * 200]u32, @splat(glass));
+    drawWeatherFx(&sun, 200, 40, 10, 190, .clear, 9, 0xFFE0C040);
+    var touched: usize = 0;
+    for (sun) |px| {
+        if (px != glass) touched += 1;
+    }
+    try t.expect(touched > 100);
+    // On an opaque pill the blend is the old lerp (within rounding), so the
+    // look on a solid bar does not change.
+    const solid: u32 = 0xFF101010;
+    const old = lerpColor(solid, 0xFFFFE9A8, 0.18);
+    const now = overFxPixel(solid, 0xFFFFE9A8, 0.18);
+    try t.expectEqual(@as(u32, 0xFF), now >> 24);
+    var sh: u5 = 0;
+    while (sh <= 16) : (sh += 8) {
+        const o: i32 = @intCast((old >> sh) & 0xFF);
+        const n: i32 = @intCast((now >> sh) & 0xFF);
+        try t.expect(@abs(o - n) <= 1);
+    }
 }
 
 test "waypaper tombstone still parses" {
