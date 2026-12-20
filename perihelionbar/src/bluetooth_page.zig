@@ -779,7 +779,7 @@ fn renderAdapter() void {
     else if (!a.present and rf.soft)
         "Blocked in software (airplane mode or rfkill)"
     else if (!a.present)
-        "No Bluetooth adapter found. Is the bluetooth service running? (systemctl status bluetooth)"
+        "No Bluetooth adapter found. Desktops often have none, and a headset's USB receiver (Logitech LIGHTSPEED) is not one: use the receiver mode or add an adapter. Has one? systemctl status bluetooth"
     else if (rf.hard)
         "Turned off by a hardware switch or the firmware"
     else if (rf.soft or a.power_state == .off_blocked)
