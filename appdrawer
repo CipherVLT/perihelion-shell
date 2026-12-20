@@ -13,6 +13,12 @@
 #   appdrawer            toggle the drawer (self-healing)
 #   appdrawer start      start the daemon in the background, do not toggle
 #   appdrawer restart    stop the daemon and start it again (after an update)
+#   appdrawer reopen     restart the daemon, then open the drawer
+#   appdrawer check-apps the drawer calls this on every open: if apps were
+#                        installed or removed since the daemon started and
+#                        its watcher may have missed them (the first Flatpak
+#                        install creates folders the daemon never watched),
+#                        restart it and open the drawer again
 #   appdrawer open       open the drawer on the Apps tab
 #   appdrawer close      close the drawer
 #   appdrawer wallpapers open the drawer straight on the Wallpapers tab
@@ -43,6 +49,45 @@ else
     SEL_VAL=$CFG
 fi
 
+# Where apps' desktop files live. Quickshell's app list (DesktopEntries) reads
+# XDG_DATA_HOME and XDG_DATA_DIRS of the daemon, and watches only the folders
+# that exist when it starts. A Flatpak's export folders are in neither until
+# the first Flatpak is installed (and only after the next login, unless the
+# login script put them there), so an app installed later never showed up.
+# The daemon is therefore started with Flatpak's folders in its environment,
+# the user one created, and `check-apps` below restarts it when the set of
+# installed apps has changed since it started.
+FLATPAK_USER="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share"
+FLATPAK_SYSTEM=${PERIHELION_FLATPAK_SYSTEM_EXPORTS:-/var/lib/flatpak/exports/share}
+STAMP_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/perihelionbar/appdrawer-apps.stamp"
+
+# XDG_DATA_DIRS with both Flatpak export folders in it, whether they exist yet
+# or not, where Flatpak's own scripts put them (in front).
+data_dirs() {
+    dirs=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+    for d in "$FLATPAK_SYSTEM" "$FLATPAK_USER"; do
+        case ":$dirs:" in
+            *":$d:"* | *":$d/:"*) ;;
+            *) dirs="$d:$dirs" ;;
+        esac
+    done
+    printf '%s\n' "$dirs"
+}
+
+# A fingerprint of which desktop files are installed (names, not contents),
+# in the folders the daemon reads.
+apps_stamp() {
+    (
+        XDG_DATA_DIRS=$(data_dirs)
+        IFS=:
+        for d in "${XDG_DATA_HOME:-$HOME/.local/share}" $XDG_DATA_DIRS; do
+            [ -d "$d/applications" ] || continue
+            printf '%s\n' "$d"
+            ls -1A "$d/applications" 2>/dev/null
+        done | cksum | tr ' ' '-'
+    )
+}
+
 # Crashes go to the session log (the one perihelion-session-start writes),
 # not a dialog on the desktop.
 LOG_FILE="${PERIHELIONBAR_LOG_DIR:-$HOME/.config/perihelionbar-config/logs}/perihelion-session-start/trace.log"
@@ -60,8 +105,16 @@ log() {
 # path below). The watcher ignores SIGHUP, as -d's detaching did, so
 # closing a terminal that ran `appdrawer start` leaves the drawer running.
 launch_daemon() {
+    # Flatpak's folders in the daemon's environment, and the fingerprint of
+    # the apps it starts with (see `check-apps`). Done here, before the
+    # daemon exists, so a change during its start is seen at the next open.
+    mkdir -p "$FLATPAK_USER/applications" 2>/dev/null
+    mkdir -p "${STAMP_FILE%/*}" 2>/dev/null && apps_stamp > "$STAMP_FILE" 2>/dev/null
+    daemon_data_dirs=$(data_dirs)
     (
         trap '' HUP
+        XDG_DATA_DIRS=$daemon_data_dirs
+        export XDG_DATA_DIRS
         QS_DISABLE_CRASH_HANDLER=1 "$QS" "$SEL_FLAG" "$SEL_VAL" >/dev/null 2>&1 </dev/null
         rc=$?
         case $rc in
@@ -92,6 +145,18 @@ if [ "$#" -gt 0 ]; then
             launch_daemon
             exit 0
             ;;
+        reopen)
+            RESTART_FIRST=1
+            ACTION=open
+            ;;
+        check-apps)
+            # No stamp: a daemon this script did not start; leave it alone.
+            [ -s "$STAMP_FILE" ] || exit 0
+            [ "$(apps_stamp)" = "$(cat "$STAMP_FILE" 2>/dev/null)" ] && exit 0
+            log "installed apps changed since the daemon started; restarting it"
+            RESTART_FIRST=1
+            ACTION=open
+            ;;
         restart)
             # Both selectors: a daemon started before the QML moved to
             # ~/.local/share runs under -c.
@@ -105,12 +170,21 @@ if [ "$#" -gt 0 ]; then
             ACTION="$1"
             ;;
         *)
-            printf 'usage: %s [toggle|open|close|start|restart|wallpapers|apps|bluetooth|power]\n' "$0" >&2
+            printf 'usage: %s [toggle|open|close|start|restart|reopen|check-apps|wallpapers|apps|bluetooth|power]\n' "$0" >&2
             exit 2
             ;;
     esac
 else
     ACTION=toggle
+fi
+
+# reopen / check-apps: the daemon goes down and a new one comes up, then the
+# steps below deliver ACTION (open) to it.
+if [ "${RESTART_FIRST:-}" = 1 ]; then
+    "$QS" kill -c "$CFG" >/dev/null 2>&1
+    [ "$SEL_FLAG" = -p ] && "$QS" kill -p "$SEL_VAL" >/dev/null 2>&1
+    sleep 0.3
+    launch_daemon
 fi
 
 # quickshell missing entirely (this installer puts it in place from Arch's
@@ -123,15 +197,16 @@ if ! command -v "$QS" >/dev/null 2>&1; then
     exit 127
 fi
 
-# Fast path: daemon already running.
-if "$QS" ipc "$SEL_FLAG" "$SEL_VAL" call "drawer" "$ACTION" >/dev/null 2>&1; then
+# Fast path: daemon already running (not after a restart: that daemon is
+# the one just started, and launching it again would make two).
+if [ "${RESTART_FIRST:-}" != 1 ] && "$QS" ipc "$SEL_FLAG" "$SEL_VAL" call "drawer" "$ACTION" >/dev/null 2>&1; then
     exit 0
 fi
 
 # Cold path: bring the daemon up, then retry until its IPC target is registered.
 # The handler is registered during config load, well before the icon scan and
 # app catalogue finish, so this normally succeeds in well under a second.
-launch_daemon
+[ "${RESTART_FIRST:-}" = 1 ] || launch_daemon
 
 waited=0
 while [ "$waited" -lt 60 ]; do

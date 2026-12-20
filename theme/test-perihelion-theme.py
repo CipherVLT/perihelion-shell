@@ -252,6 +252,35 @@ try:
     run(home, img("light.png"), "--force")
     check('"keyColor": "35"' in pt.read(ff_path), "fastfetch: a hand-edited file is kept")
 
+    # Perihelion Linux's default fixes the Fedora logo's colors (ring pastel
+    # blue #8aadf4, F white). The theme keeps them: they are the distro's
+    # mark, not a wallpaper accent (a mauve accent made the ring pink).
+    logo = '"color": { "1": "%s", "2": "%s" }' % pt.FASTFETCH_LOGO_COLORS
+    check(pt.FASTFETCH_LOGO_COLORS == ("38;2;138;173;244", "38;2;255;255;255"),
+          "fastfetch: the logo colors are the pastel blue #8aadf4 and white")
+    pdef = veyl.replace('"padding": { "top": 3 }', '"padding": { "top": 3 },\n        ' + logo)
+    with open(os.path.join(share, "fastfetch", "config.jsonc"), "w", encoding="utf-8") as f:
+        f.write(pdef)
+    with open(ff_path, "w", encoding="utf-8") as f:
+        f.write(pdef)
+    run(home, img("green-purple.png"), "--force")
+    check(pt.read(ff_path) == pdef, "fastfetch: Perihelion's shipped default (blue ring, white F) is left as is")
+    run(home, img("dark-red.png"), "--force")
+    check(pt.read(ff_path) == pdef, "fastfetch: ... on any wallpaper")
+    old2 = pt.FASTFETCH_NOTE + "\n" + pdef.replace('"keyColor": "31"', '"keyColor": "1;38;2;237;135;150"').replace(
+        '"keyColor": "32"', '"keyColor": "1;38;2;238;212;159"').replace('"keyColor": "33"', '"keyColor": "1;38;2;238;212;159"')
+    with open(ff_path, "w", encoding="utf-8") as f:
+        f.write(old2)
+    run(home, img("green-purple.png"), "--force")
+    check(pt.read(ff_path) == pdef, "fastfetch: an older 24-bit file goes back to the terminal-color layout and keeps the logo colors")
+    with open(ff_path, "w", encoding="utf-8") as f:
+        f.write(pt.FASTFETCH_NOTE + "\n" + pdef.replace(logo, '"color": { "1": "38;2;95;117;166", "2": "38;2;237;135;150" }'))
+    run(home, img("green-purple.png"), "--force")
+    check(pt.read(ff_path) == veyl, "fastfetch: logo colors the script wrote on an older wallpaper run are dropped")
+    with open(os.path.join(share, "fastfetch", "config.jsonc"), "w", encoding="utf-8") as f:
+        f.write(veyl)
+    run(home, img("light.png"), "--force")  # the kitty checks below read the light wallpaper's run
+
     # kitty carries the colors: the matugen template's slots
     kc = pt.read(os.path.join(cfg, "kitty", "perihelion-colors.conf"))
     slots = dict(line.split(None, 1) for line in kc.splitlines() if line and not line.startswith("#"))
