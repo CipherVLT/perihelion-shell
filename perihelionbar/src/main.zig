@@ -8899,20 +8899,12 @@ fn drawWeatherFx(pixels: [*]u32, buf_width: u32, buf_height: u32, x0: i64, x1: i
                 }
             }
         },
-        .clear => {
-            // Shine sweep: a soft bright band sliding down and wrapping.
-            const sy = yT + @mod(fi * 2, H + 6) - 3;
-            var yy = sy - 1;
-            while (yy <= sy + 1) : (yy += 1) {
-                const d: f32 = @floatFromInt(@abs(yy - sy));
-                const col: u32 = 0xFFFFE9A8;
-                const col_a: f32 = 0.18 * (1.0 - d / 2.0);
-                var xx = x0;
-                while (xx < x1) : (xx += 1) {
-                    putFxPixel(pixels, buf_width, buf_height, xx, yy, x0, x1, yT, yB, col, col_a);
-                }
-            }
-        },
+        // No effect on clear skies. This used to be a bright band sliding down
+        // the module; on the bar it read as a stray horizontal line: faint by
+        // day, plain at night (the moon) where it cut across the icon and the
+        // temperature. The desktop card dropped it for the same reason. The
+        // module's normal hover highlight is the feedback.
+        .clear => {},
         .cloud => {
             var i: i64 = 0;
             while (i < 3) : (i += 1) {
@@ -13881,15 +13873,27 @@ test "weather fx stays see-through on the glass bar" {
             }
         }
     }
-    // The sweep itself (sun) does reach the glass, so the check above is not
-    // vacuous.
-    var sun: [40 * 200]u32 = @as([40 * 200]u32, @splat(glass));
-    drawWeatherFx(&sun, 200, 40, 10, 190, .clear, 9, 0xFFE0C040);
-    var touched: usize = 0;
-    for (sun) |px| {
-        if (px != glass) touched += 1;
+    // Nothing that falls or drifts may ever light a whole row of the module:
+    // a row across the icon and the temperature is the stray-line artifact
+    // (fog and wind are deliberate streaks, and the storm flash lights the
+    // whole module at once, so those are left out). Clear skies,
+    // sun or moon, draw nothing at all.
+    for ([_]WeatherFx{ .rain, .snow, .cloud, .clear }) |kind| {
+        var frame: u32 = 0;
+        while (frame < 240) : (frame += 3) {
+            var buf: [40 * 200]u32 = @as([40 * 200]u32, @splat(glass));
+            drawWeatherFx(&buf, 200, 40, 10, 190, kind, frame, 0xFFB7BDF8);
+            var row: usize = 0;
+            while (row < 40) : (row += 1) {
+                var lit: usize = 0;
+                for (buf[row * 200 ..][0..200]) |px| {
+                    if (px != glass) lit += 1;
+                }
+                try t.expect(lit < 45); // a full-width band is 180
+                if (kind == .clear) try t.expectEqual(@as(usize, 0), lit);
+            }
+        }
     }
-    try t.expect(touched > 100);
     // On an opaque pill the blend is the old lerp (within rounding), so the
     // look on a solid bar does not change.
     const solid: u32 = 0xFF101010;
