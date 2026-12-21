@@ -13875,9 +13875,10 @@ test "weather fx stays see-through on the glass bar" {
     }
     // Nothing that falls or drifts may ever light a whole row of the module:
     // a row across the icon and the temperature is the stray-line artifact
-    // (fog and wind are deliberate streaks and are left out). Clear skies,
+    // (fog and wind are deliberate streaks, and the storm flash lights the
+    // whole module at once, so those are left out). Clear skies,
     // sun or moon, draw nothing at all.
-    for ([_]WeatherFx{ .rain, .snow, .storm, .cloud, .clear }) |kind| {
+    for ([_]WeatherFx{ .rain, .snow, .cloud, .clear }) |kind| {
         var frame: u32 = 0;
         while (frame < 240) : (frame += 3) {
             var buf: [40 * 200]u32 = @as([40 * 200]u32, @splat(glass));
